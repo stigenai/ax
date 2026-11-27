@@ -73,13 +73,14 @@ func ValidateCustom_ResourceList_Memory(_ context.Context, _ operation.Operation
 	return nil
 }
 
-// A profile that sets resources must name the image they apply to, because
-// there is no server-wide default image.
+// A profile that sets resources or worker_labels must name the image they
+// apply to, because there is no server-wide default image.
 func ValidateCustom_Profile(_ context.Context, _ operation.Operation, fldPath *field.Path, p, _ *v1alpha1.Profile) field.ErrorList {
+	var errs field.ErrorList
 	if p.GetResources() != nil && p.GetImage() == "" && p.GetAteTemplate() == nil {
-		return field.ErrorList{field.Required(fldPath.Child("image"), "must be set when resources is set")}
+		errs = append(errs, field.Required(fldPath.Child("image"), "must be set when resources is set"))
 	}
-	return nil
+	return append(errs, validateProfileWorkerLabels(fldPath, p)...)
 }
 
 // ProfileNamesImage reports whether p names the container image to run, either

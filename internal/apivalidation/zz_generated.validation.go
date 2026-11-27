@@ -1033,6 +1033,7 @@ func Validate_Profile(
 		errs = append(errs, fn(fldPath.Child("ate_template"), obj.AteTemplate, oldVal, oldObj != nil)...)
 	}
 
+	// field v1alpha1.Profile.WorkerLabels has no validation
 	return errs
 }
 

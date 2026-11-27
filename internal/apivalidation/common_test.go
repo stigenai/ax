@@ -16,6 +16,7 @@ package apivalidation_test
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -124,6 +125,15 @@ func TestValidateProfile(t *testing.T) {
 		{name: "ate_template", profile: &v1alpha1.Profile{AteTemplate: template}},
 		{name: "resources without image", profile: &v1alpha1.Profile{Resources: limits}, want: field.ErrorList{field.Required(root.Child("image"), "")}},
 		{name: "ate_template with image", profile: &v1alpha1.Profile{AteTemplate: template, Image: image}, want: field.ErrorList{field.Invalid(root, nil, "").WithOrigin("zeroOrOneOf")}},
+		{name: "worker_labels", profile: &v1alpha1.Profile{Image: image, WorkerLabels: map[string]string{"ate.dev/sandboxClass": "gvisor", "empty": ""}}},
+		{name: "worker_labels without image", profile: &v1alpha1.Profile{WorkerLabels: map[string]string{"pool": "gvisor"}}, want: field.ErrorList{field.Required(root.Child("image"), "")}},
+		{name: "worker_labels with ate_template", profile: &v1alpha1.Profile{AteTemplate: template, WorkerLabels: map[string]string{"pool": "gvisor"}}, want: field.ErrorList{field.Forbidden(root.Child("worker_labels"), "")}},
+		{name: "worker_labels bad key", profile: &v1alpha1.Profile{Image: image, WorkerLabels: map[string]string{"-bad": "x"}}, want: field.ErrorList{field.Invalid(root.Child("worker_labels", "-bad"), nil, "")}},
+		{name: "worker_labels bad key prefix", profile: &v1alpha1.Profile{Image: image, WorkerLabels: map[string]string{"Bad_Prefix/name": "x"}}, want: field.ErrorList{field.Invalid(root.Child("worker_labels", "Bad_Prefix/name"), nil, "")}},
+		{name: "worker_labels bad value", profile: &v1alpha1.Profile{Image: image, WorkerLabels: map[string]string{"pool": "has space"}}, want: field.ErrorList{field.Invalid(root.Child("worker_labels", "pool"), nil, "")}},
+		{name: "worker_labels too many", profile: &v1alpha1.Profile{Image: image, WorkerLabels: map[string]string{
+			"a": "", "b": "", "c": "", "d": "", "e": "", "f": "", "g": "", "h": "", "i": "", "j": "", "k": "",
+		}}, want: field.ErrorList{field.TooMany(root.Child("worker_labels"), 11, 10)}},
 		{name: "ate_template with resources", profile: &v1alpha1.Profile{AteTemplate: template, Resources: limits}, want: field.ErrorList{field.Forbidden(root.Child("resources"), "").WithOrigin("dependentForbidden")}},
 		{name: "ate_template without name", profile: &v1alpha1.Profile{AteTemplate: &v1alpha1.ObjectRef{Atespace: "shared"}}, want: field.ErrorList{field.Required(root.Child("ate_template", "name"), "")}},
 		{name: "invalid ate_template.name", profile: &v1alpha1.Profile{AteTemplate: &v1alpha1.ObjectRef{Name: "Bad_Name"}}, want: invalid("name")},
@@ -177,6 +187,39 @@ func TestValidateResourceCaps(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseWorkerLabels(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		want    map[string]string
+		wantErr string
+	}{
+		{name: "empty"},
+		{name: "blank", in: "  "},
+		{name: "one", in: "workload=ax", want: map[string]string{"workload": "ax"}},
+		{name: "several with prefix and empty value", in: "workload=ax, ate.dev/class=gvisor,flag=", want: map[string]string{"workload": "ax", "ate.dev/class": "gvisor", "flag": ""}},
+		{name: "no equals", in: "workload", wantErr: "want key=value"},
+		{name: "trailing comma", in: "a=b,", wantErr: "want key=value"},
+		{name: "bad key", in: "-a=b", wantErr: "invalid label key"},
+		{name: "bad value", in: "a=b c", wantErr: "Kubernetes label value"},
+		{name: "duplicate", in: "a=b,a=c", wantErr: "duplicate"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := apivalidation.ParseWorkerLabels(tc.in)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ParseWorkerLabels(%q) error = %v, want containing %q", tc.in, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || !maps.Equal(got, tc.want) {
+				t.Fatalf("ParseWorkerLabels(%q) = %v, %v; want %v", tc.in, got, err, tc.want)
 			}
 		})
 	}

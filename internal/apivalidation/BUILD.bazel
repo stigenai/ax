@@ -8,6 +8,7 @@ go_library(
         "gateway.go",
         "model.go",
         "task.go",
+        "worker_labels.go",
         "workspace.go",
         "zz_generated.validation.go",
     ],

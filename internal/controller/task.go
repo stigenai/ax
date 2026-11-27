@@ -79,6 +79,11 @@ type TaskManager struct {
 	// part of the template name, so a new digest provisions new templates.
 	RunnerVolumeImage string
 
+	// DefaultWorkerLabels, when set, are the worker labels of AX-managed
+	// templates whose profile sets no workerLabels of its own. They are part
+	// of the template name. Empty leaves such templates without a selector.
+	DefaultWorkerLabels map[string]string
+
 	// RouterURL is the base URL of atenet-router (no trailing slash), through
 	// which a task's runner is reached.
 	RouterURL string
@@ -176,7 +181,7 @@ func (m *TaskManager) ensureSubstrateResources(ctx context.Context, task *v1alph
 	actorName := task.Metadata.Name
 
 	// 3. Resolve or provision the ActorTemplate for the task.
-	templateAtespace, templateName, err := ensureProfileTemplate(ctx, m.client, atespace, effective, m.RunnerVolumeImage)
+	templateAtespace, templateName, err := ensureProfileTemplate(ctx, m.client, atespace, effective, m.RunnerVolumeImage, m.DefaultWorkerLabels)
 	if err != nil {
 		return fmt.Errorf("ensuring actor template: %w", err)
 	}
