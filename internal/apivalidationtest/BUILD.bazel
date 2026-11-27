@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "apivalidationtest",
+    srcs = [
+        "doc.go",
+        "zz_generated.validation.go",
+    ],
+    importpath = "github.com/google/ax/internal/apivalidationtest",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "@io_k8s_apimachinery//pkg/api/operation",
+        "@io_k8s_apimachinery//pkg/api/safe",
+        "@io_k8s_apimachinery//pkg/api/validate",
+        "@io_k8s_apimachinery//pkg/util/validation/field",
+    ],
+)
+
+go_test(
+    name = "apivalidationtest_test",
+    srcs = ["validation_test.go"],
+    embed = [":apivalidationtest"],
+    deps = [
+        "@io_k8s_apimachinery//pkg/api/operation",
+        "@io_k8s_apimachinery//pkg/util/validation/field",
+    ],
+)
