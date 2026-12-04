@@ -87,6 +87,18 @@ A Task runs the image named by its `spec.profile.image` or `spec.profile.ateTemp
 
 Like every other profile field, `workerLabels` follows whole-profile selection: a Task's `spec.profile.workerLabels` replaces the Workspace's as a whole, and an explicit Task profile without them does not inherit the Workspace's. A profile that sets none uses the labels from `ax-server --default-worker-labels` (env `AX_DEFAULT_WORKER_LABELS`), a comma-separated `key=value` list such as `workload=ax`, which also applies to Workspace profiles. It is empty by default, which sets no selector. A malformed value stops ax-server at start. The labels apply when the `ActorTemplate` is created; an existing template is not changed.
 
+#### FUSE and other guest devices
+
+A Substrate WorkerPool can add a device, such as `/dev/fuse`, to the guest of each actor (`spec.guestDevices: [fuse]` on its `microvm` class). A pool that does this carries a label, for example `ate.dev/guest-device-fuse: "true"`. AX has no field for devices and no sandbox class. The pool decides both. To run a task on such a pool, put the label in the profile:
+
+```yaml
+profile:
+  image: ghcr.io/my-org/my-agent-image@sha256:...
+  workerLabels: {ate.dev/guest-device-fuse: "true"}
+```
+
+The template then selects only the pools with that label, and a profile without the label keeps its template name. If no such pool has a free worker, the task waits. A FUSE mount also needs a capability such as `SYS_ADMIN` in the container, which `profile` cannot set. A profile that sets no `workerLabels` can still run on a FUSE pool, unless the pools have a label such as `workload` that the default worker labels select.
+
 Substrate requires `spec.profile.image` (and a Workspace's `spec.profile.image`) to be pinned by digest, e.g. `ghcr.io/my-org/my-agent-image@sha256:...`. A tag-only reference such as `my-agent:v1` is rejected when the ActorTemplate is created, because a tag can move and would silently invalidate the actor's snapshots. If that happens `ax apply` fails with the Substrate error and the task is not created. Resolve a tag to its digest with `docker buildx imagetools inspect <image:tag>` or `crane digest <image:tag>`.
 
 ### Binding a workspace

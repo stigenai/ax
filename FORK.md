@@ -541,3 +541,22 @@ Entries are in stack order, the same order as the commits.
 **Reason:** The overlay holds stigenai images, caps, labels and Secrets.
 
 **Removal condition:** none. It is fleet config.
+
+## FUSE for microvm tasks through workerLabels
+
+**Bead:** `ax-gh9.15` · **Branch:** `stigenai/deploy` · **Upstream status:** `fork-only`
+**Upstream files edited:**
+
+- `docs/manifests.md`
+
+**Tests:** none. The label key is covered by `TestParseWorkerLabels` (a key with a prefix) and `TestResolveProfileTemplate_WorkerLabels`.
+
+**Notes:**
+
+- PR #54 (`d6e493e`, `c61d13b`, `195f408` on the `v0.3.1` branch) added `spec.guestDevices`. This stack does not port it. The v0.4.0 carry `ax-d9n` already sets `worker_selector.match_labels` from `spec.profile.workerLabels`, and v0.4.0 has no sandbox class. A profile with `workerLabels: {ate.dev/guest-device-fuse: "true"}` selects only the FUSE pool, keeps the old template names when the labels are empty, and works for a `microvm` pool.
+- The commit documents this in `docs/manifests.md`.
+- The task capabilities that FUSE needs (`SYS_ADMIN`, and `SETUID` and `SETGID` for LayerFS) are not a v0.4.0 profile field. This carry does not add them. See `ax-gh9.15` for the follow-up if they are needed.
+
+**Reason:** The `ax-microvm-fuse` pool needs tasks that select it.
+
+**Removal condition:** Remove it when upstream documents the same, or when `ax-d9n` leaves the stack.
