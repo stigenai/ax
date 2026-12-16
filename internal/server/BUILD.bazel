@@ -37,6 +37,7 @@ go_test(
         "auth_test.go",
         "server_test.go",
         "status_test.go",
+        "substrate_error_test.go",
         "telemetry_test.go",
         "workspace_test.go",
     ],

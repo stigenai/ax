@@ -465,6 +465,25 @@ Entries are in stack order, the same order as the commits.
 
 **Removal condition:** Remove the carry when upstream merges an equal change.
 
+## ResourceExhausted when the worker pool is full
+
+**Bead:** `ax-gh9.17` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:**
+
+- `internal/server/server.go`
+- `internal/server/BUILD.bazel`
+
+**Tests:**
+
+- `internal/server/substrate_error_test.go`
+
+**Notes:** `substrateError` returns `codes.ResourceExhausted` when the Substrate error has that code. Fabriek `isCapacityWait` reads this code (ax-gh9.14).
+
+**Reason:** In v0.4.0, a resume into a full pool returns gRPC `Internal`. A client cannot tell a full pool from a real fault.
+
+**Removal condition:** Remove the carry when upstream maps ResourceExhausted in `substrateError`.
+
 ## WaitingForCapacity when no worker has room (dropped)
 
 **Bead:** `ax-16h` · **Branch:** `stigenai/deploy` · **Upstream status:** `dropped`
