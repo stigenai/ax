@@ -464,3 +464,26 @@ Entries are in stack order, the same order as the commits.
 **Reason:** Tasks must run only on the WorkerPool that is for them. For example, normal tasks must stay off the `sluis` pool.
 
 **Removal condition:** Remove the carry when upstream merges an equal change.
+
+## WaitingForCapacity when no worker has room (dropped)
+
+**Bead:** `ax-16h` · **Branch:** `stigenai/deploy` · **Upstream status:** `dropped`
+
+**Upstream files edited:**
+
+- none
+
+**Tests:**
+
+- none. Upstream `v0.4.0` guards the behavior: `TestClient_ResumeActor_ResourceExhaustedNotRetried` in `internal/substrate/client_test.go`, and the `ResourceExhausted` step in `cmd/ax/promote_test.go`.
+
+**Notes:**
+
+- The carry stored state `Queued` and the `Ready` reason `WaitingForCapacity` when `ResumeActor` returned `ResourceExhausted`. Upstream #789 removed `TASK_STATE_QUEUED`.
+- Upstream #779 and #785 mean that `Resume` (`internal/controller/task.go`) sets no condition when `ResumeActor` fails. `ResumeTask` (`internal/server/server.go`) stores no state when `Resume` fails. The task stays `Suspended`, and the next `ResumeTask` call tries again.
+- One difference remains. `substrateError` returns gRPC `Internal` for `ResourceExhausted`, because `substrate.IsTransientError` does not accept that code. The carry returned `Unavailable`. Fabriek read the reason in `isCapacityWait`. It must read the code and the message now.
+- Donation branch `donate/resume-capacity` is obsolete.
+
+**Reason:** A full pool no longer marks the task as failed on `v0.4.0`.
+
+**Removal condition:** None. Add the carry again only if a caller needs `Unavailable` for `ResourceExhausted`.
