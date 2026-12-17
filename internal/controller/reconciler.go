@@ -99,6 +99,9 @@ type TaskReconciler struct {
 	// writes this value into task.Spec. AX_TASK_YAML and the task's template
 	// digest stay the same with or without this default.
 	DefaultTaskMemory string
+	// DefaultTaskCPU is a Substrate quantity, for example "4". Reconcile books it
+	// as the cpu limit of a task that names none. Empty books none.
+	DefaultTaskCPU string
 
 	// MaxTaskMemory is the memory limit of the largest task any worker
 	// can hold.
@@ -309,6 +312,17 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, task *v1alpha1.Task, wor
 				Limits: &v1alpha1.ResourceList{
 					Cpu:    effectiveResources.GetLimits().GetCpu(),
 					Memory: r.DefaultTaskMemory,
+				},
+				Requests: effectiveResources.GetRequests(),
+			}
+		}
+		// The CPU default works the same way. A micro-VM gets one vCPU for each
+		// core of the limit, and only 1 vCPU with no limit.
+		if task.Spec.GetSupervisorProfile() == "" && effectiveResources.GetLimits().GetCpu() == "" && r.DefaultTaskCPU != "" {
+			effectiveResources = &v1alpha1.ResourceReqs{
+				Limits: &v1alpha1.ResourceList{
+					Cpu:    r.DefaultTaskCPU,
+					Memory: effectiveResources.GetLimits().GetMemory(),
 				},
 				Requests: effectiveResources.GetRequests(),
 			}

@@ -400,6 +400,9 @@ func main() {
 
 	reconciler := controller.NewTaskReconciler(subClient, defaultTemplate, defaultTemplateAtespace)
 	reconciler.DefaultTaskMemory = defaultTaskMemory
+	// AX_DEFAULT_TASK_CPU: the cpu limit booked for a task that names none
+	// (for example on micro-VM pools, where no limit means one vCPU).
+	reconciler.DefaultTaskCPU = os.Getenv("AX_DEFAULT_TASK_CPU")
 	reconciler.MaxTaskMemory = maxTaskMemoryQuantity
 	reconciler.MaxTaskCPU = maxTaskCPUQuantity
 	reconciler.DefaultWorkerLabels = defaultWorkerLabels
