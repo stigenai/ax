@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -318,7 +319,7 @@ func BuildActorTemplate(atespace, name, image string, envMap map[string]string, 
 			Env:             envList,
 			SecurityContext: security,
 			WakeupProbe: &ateapipb.ContainerWakeupProbe{
-				TimeoutSeconds: 30,
+				TimeoutSeconds: wakeupProbeTimeoutSeconds(),
 				HttpGet: &ateapipb.HTTPGetAction{
 					Path: "/readyz",
 					Port: 80,
@@ -834,4 +835,14 @@ func (c *Client) DeleteActorTemplate(ctx context.Context, atespace, templateName
 		return fmt.Errorf("deleting actor template %s/%s: %w", atespace, templateName, err)
 	}
 	return nil
+}
+
+// wakeupProbeTimeoutSeconds is how long Substrate waits for the guest /readyz
+// at actor start. AX_WAKEUP_PROBE_TIMEOUT_SECONDS overrides the 30 s default
+// for slow guests, such as microVMs under nested virtualization.
+func wakeupProbeTimeoutSeconds() int32 {
+	if n, err := strconv.ParseInt(os.Getenv("AX_WAKEUP_PROBE_TIMEOUT_SECONDS"), 10, 32); err == nil && n > 0 {
+		return int32(n)
+	}
+	return 30
 }

@@ -276,10 +276,17 @@ const monitorPageSize = 200
 // monitor fails a RUNNING actor whose runner stops answering /readyz. It
 // takes this many consecutive dead probes, spanning at least this long, so
 // one slow sweep or a single blip does not fail a live task.
-const (
-	sandboxUnresponsiveMisses = 3
-	sandboxUnresponsiveWindow = 90 * time.Second
-)
+const sandboxUnresponsiveMisses = 3
+
+// sandboxUnresponsiveWindow is 90 s. AX_SANDBOX_UNRESPONSIVE_WINDOW (a Go
+// duration) overrides it for slow guests, such as microVMs under nested
+// virtualization.
+var sandboxUnresponsiveWindow = func() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("AX_SANDBOX_UNRESPONSIVE_WINDOW")); err == nil && d > 0 {
+		return d
+	}
+	return 90 * time.Second
+}()
 
 // taskMonitorMiss tracks one task's run of consecutive dead /readyz probes.
 type taskMonitorMiss struct {
