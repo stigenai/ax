@@ -48,8 +48,8 @@ func Dial(target string, targetActor string) (*Client, error) {
 
 // DialTLS connects to the guest daemon at the specified target using TLS when
 // tlsConfig is non-nil (or plaintext otherwise), optionally injecting the
-// 'ate-target-actor' metadata header on all calls.
-func DialTLS(target string, targetActor string, tlsConfig *tls.Config) (*Client, error) {
+// 'ate-target-actor' metadata header on all calls. It adds opts to the dial.
+func DialTLS(target string, targetActor string, tlsConfig *tls.Config, opts ...grpc.DialOption) (*Client, error) {
 	target = strings.TrimPrefix(target, "http://")
 	target = strings.TrimPrefix(target, "https://")
 
@@ -57,7 +57,7 @@ func DialTLS(target string, targetActor string, tlsConfig *tls.Config) (*Client,
 	if tlsConfig != nil {
 		creds = credentials.NewTLS(tlsConfig)
 	}
-	dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
+	dialOpts := append([]grpc.DialOption{grpc.WithTransportCredentials(creds)}, opts...)
 	if targetActor != "" {
 		dialOpts = append(dialOpts,
 			grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {

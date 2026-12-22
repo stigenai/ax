@@ -27,14 +27,28 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// TransportCredentials turns an AX_SERVER or AX_ROUTER address into a gRPC
-// target and the credentials to dial it.
+// TransportCredentials turns an AX_SERVER address into a gRPC target and the
+// credentials to dial it. TLSConfig gives the rules.
+func TransportCredentials(addr string) (string, credentials.TransportCredentials, error) {
+	target, cfg, err := TLSConfig(addr)
+	if err != nil {
+		return "", nil, err
+	}
+	if cfg == nil {
+		return target, insecure.NewCredentials(), nil
+	}
+	return target, credentials.NewTLS(cfg), nil
+}
+
+// TLSConfig turns an AX_SERVER or ATENET_ROUTER_ADDR address into a gRPC
+// target and the TLS config to dial it. The config is nil for a plaintext
+// address.
 //
 // An https:// address uses TLS and port 443 if it names no port. An http://
 // address and a bare host:port stay plaintext, the upstream default. TLS trusts the system roots plus every
 // certificate in the PEM file named by AX_CA_FILE. A bad AX_CA_FILE is an
 // error. TLS never skips certificate verification.
-func TransportCredentials(addr string) (string, credentials.TransportCredentials, error) {
+func TLSConfig(addr string) (string, *tls.Config, error) {
 	var host, port string
 	switch {
 	case strings.HasPrefix(addr, "https://"):
@@ -47,9 +61,9 @@ func TransportCredentials(addr string) (string, credentials.TransportCredentials
 			port = "443"
 		}
 	case strings.HasPrefix(addr, "http://"):
-		return strings.TrimPrefix(addr, "http://"), insecure.NewCredentials(), nil
+		return strings.TrimPrefix(addr, "http://"), nil, nil
 	default:
-		return addr, insecure.NewCredentials(), nil
+		return addr, nil, nil
 	}
 
 	roots, err := x509.SystemCertPool()
@@ -65,6 +79,5 @@ func TransportCredentials(addr string) (string, credentials.TransportCredentials
 			return "", nil, fmt.Errorf("AX_CA_FILE %s holds no PEM certificate", f)
 		}
 	}
-	creds := credentials.NewTLS(&tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS12})
-	return net.JoinHostPort(host, port), creds, nil
+	return net.JoinHostPort(host, port), &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS12}, nil
 }

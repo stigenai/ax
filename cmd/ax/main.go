@@ -291,7 +291,9 @@ Flags:
   --trace                     Trace this command and print its trace ID to stderr
 
 Environment:
-  AX_AUTH_TOKEN               Bearer token for ax-server; sent only over TLS or to a loopback address`)
+  AX_AUTH_TOKEN               Bearer token for ax-server; sent only over TLS or to a loopback address
+  ATENET_ROUTER_ADDR          Router address for ax ssh; https:// uses TLS and $AX_CA_FILE
+  ATENET_ROUTER_AUTH          Authorization header for ATENET_ROUTER_ADDR; needs https://`)
 }
 
 // ensureKubectl finds kubectl for the CLI's port-forwards, downloading the
@@ -1259,8 +1261,15 @@ func runSSH(serverURL, atespace, kubeContext, axNamespace string, args []string,
 func dialGuest(targetActor, kubeContext, axNamespace string) (*guest.Client, func(), error) {
 	// 1. Connect directly to ATENET_ROUTER_ADDR when set (e.g. in-cluster).
 	if routerAddr := os.Getenv("ATENET_ROUTER_ADDR"); routerAddr != "" {
-		addr := strings.TrimPrefix(strings.TrimPrefix(routerAddr, "http://"), "https://")
-		client, err := guest.Dial(addr, targetActor)
+		addr, tlsCfg, err := tunnel.TLSConfig(routerAddr)
+		if err != nil {
+			return nil, nil, fmt.Errorf("ATENET_ROUTER_ADDR: %w", err)
+		}
+		var opts []grpc.DialOption
+		if auth := os.Getenv("ATENET_ROUTER_AUTH"); auth != "" {
+			opts = append(opts, grpc.WithPerRPCCredentials(routerAuth(auth)))
+		}
+		client, err := guest.DialTLS(addr, targetActor, tlsCfg, opts...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("connecting to guest via atenet-router at %s: %w", addr, err)
 		}
@@ -1291,6 +1300,16 @@ func dialGuest(targetActor, kubeContext, axNamespace string) (*guest.Client, fun
 	}
 	return client, cleanup, nil
 }
+
+// routerAuth is the authorization header for a proxy in front of atenet-router.
+// gRPC refuses to send it over plaintext.
+type routerAuth string
+
+func (a routerAuth) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return map[string]string{"authorization": string(a)}, nil
+}
+
+func (routerAuth) RequireTransportSecurity() bool { return true }
 
 func dialRouterTLS(targetActor, kubeContext, axNamespace string) (client *guest.Client, cleanup func(), setupErr, dialErr error) {
 	tlsCfg, err := tunnel.RouterTLSConfig(context.Background(), ensureKubectl, kubeContext, axNamespace, "ax-server")

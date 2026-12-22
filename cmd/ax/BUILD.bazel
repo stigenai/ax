@@ -55,6 +55,7 @@ go_test(
         "install_sh_test.go",
         "main_test.go",
         "promote_test.go",
+        "router_auth_test.go",
         "ssh_interrupt_test.go",
         "ssh_stale_test.go",
         "trace_test.go",

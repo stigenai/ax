@@ -431,6 +431,26 @@ Entries are in stack order, the same order as the commits.
 
 **Removal condition:** Remove the carry when upstream merges an equal change.
 
+## ax ssh: TLS and an auth header for ATENET_ROUTER_ADDR
+
+**Bead:** `ax-gh9.18` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:**
+
+- `cmd/ax/main.go`
+- `cmd/ax/BUILD.bazel`
+- `internal/guest/client.go`
+
+**Tests:**
+
+- `cmd/ax/router_auth_test.go`
+
+**Notes:** An `https://` `ATENET_ROUTER_ADDR` dials with TLS and trusts `AX_CA_FILE`. `ATENET_ROUTER_AUTH` is the full `authorization` header value. gRPC refuses to send it over plaintext. An `http://` address and a bare `host:port` stay plaintext. Uses `tunnel.TLSConfig` from the `ax-u1x` carry.
+
+**Reason:** Upstream removes the `https://` scheme and dials plaintext. The Substrate 1.1 router has no plaintext port, so a caller with no kube context cannot run `ax ssh`.
+
+**Removal condition:** Remove the carry when upstream merges an equal change.
+
 ## Profile workerLabels and default worker labels
 
 **Bead:** `ax-d9n` (also carries `ax-6tw`) · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
