@@ -576,6 +576,28 @@ Entries are in stack order, the same order as the commits.
 
 **Removal condition:** none. It is fleet config.
 
+## ax-router-proxy
+
+**Bead:** `ax-gh9.19` · **Branch:** `stigenai/deploy` · **Upstream status:** `fork-only`
+
+**Upstream files edited:** none.
+
+**New files:**
+
+- `deploy/stigenai/router-proxy/`
+
+**Tests:** `deploy/stigenai/router-proxy/test.sh` (needs Docker).
+
+**Notes:**
+
+- Envoy checks a Basic credential, permits only actors in atespace `factory`, removes the credential and calls atenet-router with its pod certificate.
+- `kustomization.yaml` lists the two Secrets and the SPIFFE ID that must exist first.
+- The deploy overlay does not include it. Apply it on its own.
+
+**Reason:** The Substrate 1.1 router accepts only listed SPIFFE identities, and each one can reach every actor. The factory manager is a task, so it has no pod certificate, and a certificate must not go into its VM.
+
+**Removal condition:** Remove it when atenet-router can authorize a caller for one atespace and the manager can authenticate to it.
+
 ## FUSE for microvm tasks through workerLabels
 
 **Bead:** `ax-gh9.15` · **Branch:** `stigenai/deploy` · **Upstream status:** `fork-only`

@@ -1,0 +1,90 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ax-router-proxy
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ax-router-proxy
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ax-router-proxy
+  template:
+    metadata:
+      labels:
+        app: ax-router-proxy
+    spec:
+      serviceAccountName: ax-router-proxy
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: envoy
+          image: ghcr.io/stigenai/substrate/envoy-dataplane:v1.1.0-stigenai.2@sha256:83dff24e80852be73a9326c67d4f117bd1886be2239e3f0217944937d86e3e79
+          command: [envoy]
+          args: [-c, /etc/envoy/envoy.yaml, --use-dynamic-base-id]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          ports:
+            - { name: https, containerPort: 8443 }
+          readinessProbe:
+            tcpSocket: { port: https }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/envoy, readOnly: true }
+            - { name: users, mountPath: /run/users, readOnly: true }
+            - { name: serving, mountPath: /run/serving, readOnly: true }
+            - { name: router-client, mountPath: /run/router-client, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: ax-router-proxy }
+        - name: users
+          secret: { secretName: ax-router-proxy-users }
+        - name: serving
+          secret: { secretName: ax-router-proxy-tls }
+        - name: router-client
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: client.pem
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: router-ca.pem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ax-router-proxy
+spec:
+  selector:
+    app: ax-router-proxy
+  ports:
+    - { name: https, port: 443, targetPort: https }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ax-router-proxy
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: ax-router-proxy

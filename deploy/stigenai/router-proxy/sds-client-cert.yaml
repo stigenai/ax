@@ -1,0 +1,7 @@
+resources:
+- "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+  name: client_cert
+  tls_certificate:
+    certificate_chain: { filename: /run/router-client/client.pem }
+    private_key: { filename: /run/router-client/client.pem }
+    watched_directory: { path: /run/router-client }

@@ -1,0 +1,21 @@
+# ax-router-proxy (bead ax-gh9.19). Before the first apply:
+#   - ate-setup: add spiffe://cluster.local/ns/ax-system/sa/ax-router-proxy to
+#     --ingress-allowed-spiffe-ids.
+#   - Secret ax-router-proxy-users, key htpasswd: one `<user>:{SHA}<hash>` line
+#     for each caller. Use a random password of 32 bytes or more.
+#   - Secret ax-router-proxy-tls: a cert-manager Certificate in the cluster
+#     repo, because the issuer is different in each cluster. DNS name:
+#     ax-router-proxy.ax-system.svc.
+# Test: ./test.sh (needs Docker).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ax-system
+resources:
+  - deployment.yaml
+configMapGenerator:
+  - name: ax-router-proxy
+    files:
+      - envoy.yaml
+      - sds-serving-cert.yaml
+      - sds-client-cert.yaml
+      - sds-router-ca.yaml

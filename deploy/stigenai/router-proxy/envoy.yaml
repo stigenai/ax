@@ -1,0 +1,102 @@
+# ax-router-proxy: lets callers without a pod certificate use atenet-router.
+# A caller sends `authorization: Basic ...` over TLS. The proxy checks it,
+# permits only actors in atespace factory, removes the header, and calls the
+# router with its own pod certificate.
+static_resources:
+  listeners:
+  - name: https
+    address:
+      socket_address: { address: "::", ipv4_compat: true, port_value: 8443 }
+    filter_chains:
+    - transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+          common_tls_context:
+            alpn_protocols: [h2]
+            tls_certificate_sds_secret_configs:
+            - name: serving_cert
+              sds_config: { path_config_source: { path: /etc/envoy/sds-serving-cert.yaml } }
+      filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: https
+          # An ax ssh session can be idle for a long time.
+          stream_idle_timeout: 0s
+          access_log:
+          - name: envoy.access_loggers.stdout
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+              log_format:
+                text_format_source:
+                  inline_string: "%START_TIME% %DOWNSTREAM_REMOTE_ADDRESS% %REQ(:PATH)% actor=%REQ(ATE-TARGET-ACTOR)% code=%RESPONSE_CODE% %RESPONSE_CODE_DETAILS%\n"
+          http_filters:
+          - name: envoy.filters.http.basic_auth
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.basic_auth.v3.BasicAuth
+              # Envoy reads this file only at start. Restart the pods after a change.
+              users: { filename: /run/users/htpasswd }
+          # A route header matcher is not sufficient here: it passes a request with
+          # two actor headers if only one of them matches.
+          - name: envoy.filters.http.lua
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+              default_source_code:
+                inline_string: |
+                  function envoy_on_request(handle)
+                    local h, name = handle:headers(), "ate-target-actor"
+                    if h:getNumValues(name) ~= 1 or not h:get(name):match("^factory/[%w-]+$") then
+                      handle:respond({[":status"] = "403"}, "")
+                    end
+                  end
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+          route_config:
+            name: router
+            # The actor must not see the credential.
+            request_headers_to_remove: [authorization]
+            virtual_hosts:
+            - name: router
+              domains: ["*"]
+              routes:
+              - match: { prefix: / }
+                route:
+                  cluster: atenet-router
+                  host_rewrite_literal: atenet-router.ate-system.svc
+                  timeout: 0s
+  clusters:
+  - name: atenet-router
+    type: STRICT_DNS
+    connect_timeout: 2s
+    typed_extension_protocol_options:
+      envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+        "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+        explicit_http_config: { http2_protocol_options: {} }
+    load_assignment:
+      cluster_name: atenet-router
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address: { address: atenet-router.ate-system.svc.cluster.local, port_value: 443 }
+    transport_socket:
+      name: envoy.transport_sockets.tls
+      typed_config:
+        "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+        sni: atenet-router.ate-system.svc
+        common_tls_context:
+          alpn_protocols: [h2]
+          tls_certificate_sds_secret_configs:
+          - name: client_cert
+            sds_config: { path_config_source: { path: /etc/envoy/sds-client-cert.yaml } }
+          combined_validation_context:
+            default_validation_context:
+              match_typed_subject_alt_names:
+              - san_type: DNS
+                matcher: { exact: atenet-router.ate-system.svc }
+            validation_context_sds_secret_config:
+              name: router_ca
+              sds_config: { path_config_source: { path: /etc/envoy/sds-router-ca.yaml } }
+node: { id: ax-router-proxy, cluster: ax-router-proxy }
