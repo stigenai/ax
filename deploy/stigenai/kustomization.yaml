@@ -21,6 +21,7 @@ kind: Kustomization
 resources:
   - ../ax-server.yaml
   - workerpool.yaml
+  - ax-server-from-egress.yaml
 
 patches:
   # ax-server serves TLS on 8443 with Secret ax-server-tls. Plaintext stays on
@@ -64,8 +65,9 @@ patches:
                   - name: AX_RUNNER_VOLUME_IMAGE
                     value: ghcr.io/stigenai/ax/ax-runner-volume:v0.4.0-stigenai.1@sha256:94779fd089ee0d09077caa3f3fa991b2af1543fed9414ef13d9b0ff5a1adcc58
                   # CreateTask refuses a task above these caps. They must
-                  # equal limits.memory (16Gi) and limits.cpu (6) in
-                  # workerpool.yaml; see the reverse note there.
+                  # equal limits.memory less the 64Mi that Substrate reserves
+                  # (16Gi) and limits.cpu (6) in workerpool.yaml; see the
+                  # reverse note there.
                   - name: AX_MAX_TASK_MEMORY
                     value: 16Gi
                   - name: AX_MAX_TASK_CPU
@@ -76,15 +78,16 @@ patches:
                   # for sluis tasks.
                   - name: AX_DEFAULT_WORKER_LABELS
                     value: workload=ax
-                  # Caller auth. Without the Secret the server runs with auth
-                  # off. With it, every gRPC call needs
-                  # "authorization: Bearer <token>" (32 bytes or more).
+                  # Caller auth. Every gRPC call needs
+                  # "authorization: Bearer <token>" (32 bytes or more). The
+                  # Secret is mandatory: with no token the server runs with
+                  # auth off, and tasks can reach it (ax-server-from-egress).
                   - name: AX_AUTH_TOKEN
                     valueFrom:
                       secretKeyRef:
                         name: ax-server-auth
                         key: token
-                        optional: true
+                        optional: false
                 ports:
                   - containerPort: 8443
                     name: https

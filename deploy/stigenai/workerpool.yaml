@@ -113,9 +113,9 @@ spec:
     # ax-9qu increased this quantity from 4Gi to 8Gi. A Claude Code session
     # needs more than 4Gi. A Go or Node build also needs more than 4Gi.
     #
-    # At this time, a 16Gi (16384Mi) worker accepts at most 2 tasks.
-    # 2*8192Mi=16384Mi equals the worker limit exactly. 3*8192Mi=24576Mi is
-    # more than 16384Mi.
+    # Substrate 1.1 reserves 64Mi of the limit for the worker process. The
+    # limit is 16448Mi (16384Mi + 64Mi), so a worker accepts at most 2 tasks:
+    # 2*8192Mi=16384Mi. With a 16Gi limit only one task fits (ax-gh9.25).
     #
     # 6 workers accept 12 tasks in total. A 13th task on a full pool waits.
     # Its state is QUEUED, with reason WaitingForCapacity (ax-16h). It is not
@@ -124,7 +124,7 @@ spec:
     # This same booked quantity is also the hard cgroup memory cap of the task
     # (ax-768). ax-j8u tells Substrate to divide booking from cap.
     #
-    # 2*8192Mi leaves no margin inside the 16384Mi pod limit for ateom's own
+    # 2*8192Mi leaves only 64Mi inside the 16448Mi pod limit for ateom's own
     # overhead (about 400Mi). The earlier 7680Mi default left that margin;
     # 8Gi does not. So 2 tasks, each already at its own 8Gi cap, can still
     # push the pod itself to its limit. The person accepted this risk when
@@ -132,7 +132,7 @@ spec:
     #
     # ax-9gp: AX_MAX_TASK_MEMORY is set in
     # deploy/stigenai/kustomization.yaml, on ax-server. It must equal this
-    # limits.memory value.
+    # limits.memory value less the 64Mi reserve.
     # CreateTask refuses a task that asks for more.
     # It does not wait forever for a worker that can never fit it.
     #
@@ -190,7 +190,7 @@ spec:
     resources:
       limits:
         cpu: "6"
-        memory: 16Gi
+        memory: 16448Mi
       requests:
         cpu: "2"
         memory: 8Gi
