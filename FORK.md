@@ -525,7 +525,7 @@ Entries are in stack order, the same order as the commits.
 
 - The pool is on `ate.dev/v1` with `sandboxClasses: [{name: gvisor}]`. The worker binary is `ateworker-gvisor`.
 - Substrate matches a template `worker_selector` against the pool `metadata.labels` (`workload: ax`).
-- `spec.workerImage` (ateworker-gvisor v1.0.1-stigenai.1 by digest) and the `nodeSelector` value `ate.dev/substrate-version: v1.0.1-stigenai.1` come from the Substrate 1.0 install.
+- `spec.workerImage` (ateworker-gvisor v1.1.0-stigenai.2 by digest) and the `nodeSelector` value `ate.dev/substrate-version: v1.1.0-stigenai.2` come from the Substrate 1.1 install.
 - The other pools (`sluis`, `factory-manager`, `ax-microvm`) are in `nix-fleet-hosts`.
 
 **Reason:** The pool size and limits are stigenai fleet sizing. The comments in the file keep the sizing history.

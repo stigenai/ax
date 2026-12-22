@@ -3,10 +3,10 @@
 # and Substrate matches them against the metadata.labels of this pool.
 # The worker image must match the installed Substrate version.
 #
-# Substrate 1.0 (stigenai/substrate v1.0.1-stigenai.1, bead ax-gh9.1) sets
-# the worker image and the node label. The 1.0 install does not stamp
+# Substrate 1.1 (stigenai/substrate v1.1.0-stigenai.2, bead ax-gh9.1) sets
+# the worker image and the node label. The 1.1 install does not stamp
 # ate.dev/substrate-version on nodes. Phase C (nix-fleet-hosts) sets
-# ate.dev/substrate-version=v1.0.1-stigenai.1 on each worker node.
+# ate.dev/substrate-version=v1.1.0-stigenai.2 on each worker node.
 apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
@@ -56,10 +56,10 @@ spec:
   # the old pool. The microvm pool is a separate WorkerPool (see the end).
   sandboxClasses:
     - name: gvisor
-  workerImage: ghcr.io/stigenai/substrate/ateworker-gvisor:v1.0.1-stigenai.1@sha256:6dd1b660fd8727c9cd26d3bc81569bfd7c2ae664bc29a0eafc2895e1e40f6324
+  workerImage: ghcr.io/stigenai/substrate/ateworker-gvisor:v1.1.0-stigenai.2@sha256:75cfe6b9ae6629db32571d7e5f04c33b521d9efac0029d146465829f748195eb
   template:
     nodeSelector:
-      ate.dev/substrate-version: v1.0.1-stigenai.1
+      ate.dev/substrate-version: v1.1.0-stigenai.2
     # Each pod runs one ateom container. The worker shares its memory limit
     # between all tasks placed on it. One OOM kills every task on that
     # worker.
