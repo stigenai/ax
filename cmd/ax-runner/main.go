@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -55,6 +56,13 @@ func main() {
 			fatal(fmt.Errorf("invalid AX_STOP_GRACE_PERIOD: %w", err))
 		}
 		cfg.StopGracePeriod = d
+	}
+	if env := os.Getenv("AX_DROP_PRIVILEGES"); env != "" {
+		drop, err := strconv.ParseBool(env)
+		if err != nil {
+			fatal(fmt.Errorf("invalid AX_DROP_PRIVILEGES: %w", err))
+		}
+		cfg.DropPrivileges = &drop
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))

@@ -10,6 +10,8 @@ Every task container starts with `ax-runner` as PID 1. On boot it:
 
 The runner stays up as PID 1 whether or not the command is still running, so the metadata server keeps answering and `ax ssh` still works after the command has exited. Its exit code is logged. When the sandbox is stopped or suspended, the runner sends the command's process group `SIGTERM`, waits ten seconds, and then kills whatever is left. Set `AX_STOP_GRACE_PERIOD` (a Go duration such as `90s`) in the runner's environment, or pass `--stop-grace-period`, to give the command more time.
 
+When the runner runs as root, it starts `spec.commands` as UID and GID 1000. Set `AX_DROP_PRIVILEGES=false` in the image's environment for a command that must start as root and changes to its own user.
+
 ## Probes
 
 Port 80 speaks HTTP/1.1 and `h2c`. Agent Substrate and the AX server use it to check on the task:

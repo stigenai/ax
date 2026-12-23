@@ -618,3 +618,20 @@ Entries are in stack order, the same order as the commits.
 **Reason:** The `ax-microvm-fuse` pool needs tasks that select it.
 
 **Removal condition:** Remove it when upstream documents the same, or when `ax-d9n` leaves the stack.
+
+## Task command starts as root when the image asks for it
+
+**Bead:** `ax-gh9` · **Branch:** `pool-ax-10` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:**
+
+- `cmd/ax-runner/main.go`
+- `docs/sandbox.md`
+
+**Tests:** none in Go. `runner/runner_test.go` covers `Config.DropPrivileges`. The factory manager start on k0s-agents covers the variable.
+
+**Notes:** `AX_DROP_PRIVILEGES=false` in the image env sets `Config.DropPrivileges`. The default stays: UID 1000. The Fabriek worker image sets it.
+
+**Reason:** `factory worker serve` and `factory manager host` start as root, give files to the user `worker` (UID 1001) and then change to that user.
+
+**Removal condition:** Remove the carry when the Fabriek images work with a start as UID 1000.
