@@ -63,7 +63,7 @@ patches:
               - name: ax-server
                 env:
                   - name: AX_RUNNER_VOLUME_IMAGE
-                    value: ghcr.io/stigenai/ax/ax-runner-volume:v0.4.0-stigenai.1@sha256:94779fd089ee0d09077caa3f3fa991b2af1543fed9414ef13d9b0ff5a1adcc58
+                    value: ghcr.io/stigenai/ax/ax-runner-volume:v0.4.0-stigenai.1-1b1e8308@sha256:9ec57dcaa061b93512b6a9230e95d982dc26171273142acd5f001e6bf488fb28
                   # CreateTask refuses a task above these caps. They must
                   # equal limits.memory less the 64Mi that Substrate reserves
                   # (16Gi) and limits.cpu (6) in workerpool.yaml; see the
