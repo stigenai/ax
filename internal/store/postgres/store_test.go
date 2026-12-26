@@ -439,6 +439,45 @@ func TestLockKeepsHolderAfterOneRenewalError(t *testing.T) {
 	}
 }
 
+// The local deadline counts from before the renewal UPDATE. A slow renewal
+// that succeeds must not let the holder run past the database expiry.
+func TestLockDeadlineCountsFromBeforeSlowRenewal(t *testing.T) {
+	const ttl = 6 * time.Second
+	s := openTest(t, Options{LockTTL: ttl})
+	// The delay is longer than TTL/6 and shorter than the TTL/3 renewal timeout.
+	onFirstRenewal(t, s, `PERFORM pg_sleep(1.5)`)
+	ctx := t.Context()
+	held, unlock, err := s.Lock(ctx, "task", "default", "late")
+	if err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	defer unlock()
+
+	for started := false; !started; {
+		if err := s.pool.QueryRow(ctx, `SELECT is_called FROM renew_calls`).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// This waits for the slow renewal to commit, then stalls all later ones.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM locks FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	awaitLoss(t, held, ttl)
+	var leased bool
+	if err := s.pool.QueryRow(ctx, `SELECT expires_at > clock_timestamp() FROM locks`).Scan(&leased); err != nil {
+		t.Fatal(err)
+	}
+	if !leased {
+		t.Fatal("the database lease expired before the holder's context ended")
+	}
+}
+
 // An acquire that takes longer than the lease must not return a lock that
 // another holder can already take.
 func TestLockFailsWhenAcquireOutlastsLease(t *testing.T) {
