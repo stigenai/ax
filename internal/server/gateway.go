@@ -88,7 +88,7 @@ func (s *Server) saveGateway(ctx context.Context, gw *v1alpha1.Gateway, create b
 	gwName := gw.Metadata.Name
 
 	// Acquire exclusive lock for this gateway
-	unlock, err := s.locker.Lock(ctx, "gateway", atespace, gwName)
+	ctx, unlock, err := s.locker.Lock(ctx, "gateway", atespace, gwName)
 	if err != nil {
 		return nil, status.Errorf(codes.Aborted, "locking gateway %s/%s: %v", atespace, gwName, err)
 	}
@@ -121,7 +121,7 @@ func (s *Server) DeleteGateway(ctx context.Context, req *v1alpha1.DeleteGatewayR
 	gwName := req.Name
 
 	// Acquire exclusive lock for this gateway
-	unlock, err := s.locker.Lock(ctx, "gateway", atespace, gwName)
+	ctx, unlock, err := s.locker.Lock(ctx, "gateway", atespace, gwName)
 	if err != nil {
 		return nil, status.Errorf(codes.Aborted, "locking gateway %s/%s: %v", atespace, gwName, err)
 	}

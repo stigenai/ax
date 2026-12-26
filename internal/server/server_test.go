@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1484,6 +1485,116 @@ func TestServer_CreateTask_FailureLeavesNothing(t *testing.T) {
 	assertNothingLeft()
 }
 
+// losingLocker is a MemoryLocker whose locks can be lost, as a lease can.
+type losingLocker struct {
+	lock.Locker
+	mu   sync.Mutex
+	ends map[string]context.CancelCauseFunc // by kind, of the latest lock
+}
+
+func newLosingLocker() *losingLocker {
+	return &losingLocker{Locker: lock.NewMemoryLocker(), ends: map[string]context.CancelCauseFunc{}}
+}
+
+func (l *losingLocker) Lock(ctx context.Context, kind, atespace, name string) (context.Context, func(), error) {
+	_, unlock, err := l.Locker.Lock(ctx, kind, atespace, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	held, end := lock.WithLease(ctx)
+	l.mu.Lock()
+	l.ends[kind] = end
+	l.mu.Unlock()
+	return held, func() { end(nil); unlock() }, nil
+}
+
+func (l *losingLocker) lose(kind string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ends[kind](lock.ErrLockLost)
+}
+
+// The rollback of a failed create must not run after the task's lock is lost:
+// another holder can own the actor of that name.
+func TestCreateTask_NoRollbackAfterLockLoss(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lost=%v", lost), func(t *testing.T) {
+			st := &failSaveTaskStore{Store: memory.NewStore(), failSave: true}
+			sub := substratetest.NewServer(t)
+			locker := newLosingLocker()
+			srv := server.NewServer(st, newTestTaskManager(sub), server.Options{Locker: locker})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st.onSave = func() {
+				if lost {
+					locker.lose("task")
+				} else {
+					cancel()
+				}
+			}
+			_, err := srv.CreateTask(ctx, &v1alpha1.CreateTaskRequest{Task: &v1alpha1.Task{
+				Metadata: &v1alpha1.ObjectMeta{Name: "task"},
+				Spec:     &v1alpha1.TaskSpec{Profile: &v1alpha1.Profile{Image: "alpine"}},
+			}})
+			if err == nil {
+				t.Fatal("CreateTask succeeded, want an error")
+			}
+			if actor, ok := sub.Actor("default", "task"); ok != lost {
+				t.Errorf("actor after the failed create = %v, want present = %v", actor, lost)
+			}
+		})
+	}
+}
+
+// A workspace setup must not record its status after the workspace's lock is
+// lost, but must when only the client gives up.
+func TestCreateWorkspace_NoStatusWriteAfterLockLoss(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lost=%v", lost), func(t *testing.T) {
+			st := &ctxCheckingWorkspaceStore{Store: memory.NewStore()}
+			sub := substratetest.NewServer(t)
+			locker := newLosingLocker()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			runner := &testSetupRunner{fn: func(context.Context, string, string) error {
+				if lost {
+					locker.lose("workspace")
+				} else {
+					cancel()
+				}
+				return errors.New("setup stopped")
+			}}
+			srv := server.NewServer(st, newTestTaskManager(sub), server.Options{
+				Locker: locker,
+				WorkspaceManager: controller.NewWorkspaceManager(sub.Client(), controller.WorkspaceManagerOptions{
+					Locker: locker, Store: st, SetupRunner: runner, MaxSetupAttempts: 1,
+				}),
+			})
+			_, err := srv.CreateWorkspace(ctx, &v1alpha1.CreateWorkspaceRequest{Workspace: &v1alpha1.Workspace{
+				Metadata: &v1alpha1.ObjectMeta{Name: "ws"},
+				Spec: &v1alpha1.WorkspaceSpec{
+					Profile: prewarmProfile,
+					Setup:   &v1alpha1.WorkspaceSetup{Commands: []string{"true"}},
+				},
+			}})
+			if err == nil {
+				t.Fatal("CreateWorkspace succeeded, want an error")
+			}
+			got, err := st.GetWorkspace(context.Background(), "default", "ws")
+			if err != nil {
+				t.Fatalf("GetWorkspace: %v", err)
+			}
+			want := v1alpha1.WorkspacePhaseFailed
+			if lost {
+				want = v1alpha1.WorkspacePhasePreparing
+			}
+			if phase := got.GetStatus().GetPhase(); phase != want {
+				t.Errorf("stored phase = %q, want %q", phase, want)
+			}
+		})
+	}
+}
+
 // hookLocker runs beforeRLock, if set, before it takes a shared lock, and
 // fails the lock with the error that returns.
 type hookLocker struct {
@@ -1491,10 +1602,10 @@ type hookLocker struct {
 	beforeRLock func(kind string) error
 }
 
-func (l *hookLocker) RLock(ctx context.Context, kind, atespace, name string) (func(), error) {
+func (l *hookLocker) RLock(ctx context.Context, kind, atespace, name string) (context.Context, func(), error) {
 	if l.beforeRLock != nil {
 		if err := l.beforeRLock(kind); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	return l.Locker.RLock(ctx, kind, atespace, name)
