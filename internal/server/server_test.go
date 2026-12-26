@@ -1491,10 +1491,10 @@ type hookLocker struct {
 	beforeRLock func(kind string) error
 }
 
-func (l *hookLocker) RLock(ctx context.Context, kind, atespace, name string) (func(), error) {
+func (l *hookLocker) RLock(ctx context.Context, kind, atespace, name string) (context.Context, func(), error) {
 	if l.beforeRLock != nil {
 		if err := l.beforeRLock(kind); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	return l.Locker.RLock(ctx, kind, atespace, name)

@@ -242,7 +242,7 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 	taskName := task.Metadata.GetName()
 
 	// Acquire exclusive lock for this task.
-	unlock, err := s.locker.Lock(ctx, "task", atespace, taskName)
+	ctx, unlock, err := s.locker.Lock(ctx, "task", atespace, taskName)
 	if err != nil {
 		return nil, status.Errorf(codes.Aborted, "locking task %s/%s: %v", atespace, taskName, err)
 	}
@@ -348,12 +348,12 @@ func (s *Server) deleteFailedCreate(ctx context.Context, task *v1alpha1.Task) {
 // save fails if either was deleted since CreateTask read it.
 func (s *Server) saveNewTask(ctx context.Context, task *v1alpha1.Task, workspace *v1alpha1.Workspace, gateway *v1alpha1.Gateway) error {
 	atespace := task.GetMetadata().GetAtespace()
-	unlockWorkspace, err := lockBound(ctx, s, "workspace", atespace, workspace, s.store.GetWorkspace)
+	ctx, unlockWorkspace, err := lockBound(ctx, s, "workspace", atespace, workspace, s.store.GetWorkspace)
 	if err != nil {
 		return err
 	}
 	defer unlockWorkspace()
-	unlockGateway, err := lockBound(ctx, s, "gateway", atespace, gateway, s.store.GetGateway)
+	ctx, unlockGateway, err := lockBound(ctx, s, "gateway", atespace, gateway, s.store.GetGateway)
 	if err != nil {
 		return err
 	}
@@ -366,25 +366,25 @@ func (s *Server) saveNewTask(ctx context.Context, task *v1alpha1.Task, workspace
 
 // lockBound takes the shared lock of bound, the Workspace or Gateway that a new
 // task binds, and fails if bound is no longer the stored one. A nil bound
-// needs no lock.
-func lockBound[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](ctx context.Context, s *Server, kind, atespace string, bound T, get func(ctx context.Context, atespace, name string) (T, error)) (unlock func(), err error) {
+// needs no lock. The caller does the work under the lock with held.
+func lockBound[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](ctx context.Context, s *Server, kind, atespace string, bound T, get func(ctx context.Context, atespace, name string) (T, error)) (held context.Context, unlock func(), err error) {
 	name := bound.GetMetadata().GetName()
 	if name == "" {
-		return func() {}, nil
+		return ctx, func() {}, nil
 	}
-	unlock, err = s.locker.RLock(ctx, kind, atespace, name)
+	held, unlock, err = s.locker.RLock(ctx, kind, atespace, name)
 	if err != nil {
-		return nil, status.Errorf(codes.Aborted, "locking %s %s/%s: %v", kind, atespace, name, err)
+		return nil, nil, status.Errorf(codes.Aborted, "locking %s %s/%s: %v", kind, atespace, name, err)
 	}
-	live, err := get(ctx, atespace, name)
+	live, err := get(held, atespace, name)
 	if err == nil && live.GetMetadata().GetUid() == bound.GetMetadata().GetUid() {
-		return unlock, nil
+		return held, unlock, nil
 	}
 	unlock()
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, status.Errorf(codes.Internal, "getting %s %q: %v", kind, name, err)
+		return nil, nil, status.Errorf(codes.Internal, "getting %s %q: %v", kind, name, err)
 	}
-	return nil, status.Errorf(codes.FailedPrecondition, "%s %q in atespace %q was deleted while the task was created", kind, name, atespace)
+	return nil, nil, status.Errorf(codes.FailedPrecondition, "%s %q in atespace %q was deleted while the task was created", kind, name, atespace)
 }
 
 func (s *Server) DeleteTask(ctx context.Context, req *v1alpha1.DeleteTaskRequest) (*emptypb.Empty, error) {
@@ -393,7 +393,7 @@ func (s *Server) DeleteTask(ctx context.Context, req *v1alpha1.DeleteTaskRequest
 	}
 	atespace := atespaceOrDefault(req.Atespace)
 
-	task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
+	ctx, task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -420,7 +420,7 @@ func (s *Server) SuspendTask(ctx context.Context, req *v1alpha1.SuspendTaskReque
 	}
 	atespace := atespaceOrDefault(req.Atespace)
 
-	task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
+	ctx, task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +447,7 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
 	}
 	atespace := atespaceOrDefault(req.Atespace)
 
-	task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
+	ctx, task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -514,21 +514,22 @@ func substrateError(err error, msg string) error {
 }
 
 // lockStoredTask takes the task's exclusive lock and loads its stored record.
-// The caller must call unlock when err is nil. err is a gRPC status error.
-func (s *Server) lockStoredTask(ctx context.Context, atespace, name string) (task *v1alpha1.Task, unlock func(), err error) {
-	unlock, err = s.locker.Lock(ctx, "task", atespace, name)
+// When err is nil, the caller does its work with held and must call unlock. err
+// is a gRPC status error.
+func (s *Server) lockStoredTask(ctx context.Context, atespace, name string) (held context.Context, task *v1alpha1.Task, unlock func(), err error) {
+	held, unlock, err = s.locker.Lock(ctx, "task", atespace, name)
 	if err != nil {
-		return nil, nil, status.Errorf(codes.Aborted, "locking task %s/%s: %v", atespace, name, err)
+		return nil, nil, nil, status.Errorf(codes.Aborted, "locking task %s/%s: %v", atespace, name, err)
 	}
-	task, err = s.getStoredTask(ctx, atespace, name)
+	task, err = s.getStoredTask(held, atespace, name)
 	if err != nil {
 		unlock()
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil, status.Errorf(codes.NotFound, "task %q not found in atespace %q", name, atespace)
+			return nil, nil, nil, status.Errorf(codes.NotFound, "task %q not found in atespace %q", name, atespace)
 		}
-		return nil, nil, status.Errorf(codes.Internal, "getting task: %v", err)
+		return nil, nil, nil, status.Errorf(codes.Internal, "getting task: %v", err)
 	}
-	return task, unlock, nil
+	return held, task, unlock, nil
 }
 
 // Task storage and Substrate.

@@ -75,40 +75,48 @@ const (
 //   - One locker guards every resource kind and operation, so renewal avoids
 //     having to retune the TTL whenever a slower operation is added.
 //
-// Limitation: renewal is best-effort and there is no fencing token. If renewals
-// keep failing for longer than the TTL (e.g. a prolonged database outage), the
-// lease can expire while the holder is still working, and the holder is not
-// interrupted; the loss is only logged.
+// # Lease loss
+//
+// Lock and RLock return the context for the work under the lock. It ends with
+// lock.ErrLockLost when a renewal finds no lease row, or when no renewal has
+// succeeded for 5/6 of LockTTL. The local timer starts before the statement
+// that sets the database expiry, so it fires first. The last LockTTL/6 lets
+// calls in progress stop before another holder can take the lock.
+//
+// There is no fencing token. A statement that Postgres or Substrate already
+// received when the context ends can still take effect. A suspended VM can
+// stop the Go clock and delay the loss.
+
 // Lock acquires an exclusive distributed lease for (kind, atespace, name).
-func (s *Store) Lock(ctx context.Context, kind, atespace, name string) (func(), error) {
+func (s *Store) Lock(ctx context.Context, kind, atespace, name string) (context.Context, func(), error) {
 	return s.acquireLock(ctx, kind, atespace, name, lockModeExclusive)
 }
 
 // RLock acquires a shared distributed lease for (kind, atespace, name).
-func (s *Store) RLock(ctx context.Context, kind, atespace, name string) (func(), error) {
+func (s *Store) RLock(ctx context.Context, kind, atespace, name string) (context.Context, func(), error) {
 	return s.acquireLock(ctx, kind, atespace, name, lockModeShared)
 }
 
-func (s *Store) acquireLock(ctx context.Context, kind, atespace, name string, mode lockMode) (func(), error) {
+func (s *Store) acquireLock(ctx context.Context, kind, atespace, name string, mode lockMode) (context.Context, func(), error) {
 	key := lock.Key(kind, atespace, name)
 
 	tokenBytes := make([]byte, 16)
 	if _, err := rand.Read(tokenBytes); err != nil {
-		return nil, fmt.Errorf("generating lock token: %w", err)
+		return nil, nil, fmt.Errorf("generating lock token: %w", err)
 	}
 	token := hex.EncodeToString(tokenBytes)
 
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Fast path: the lock is usually available.
-	ok, err := s.tryAcquire(ctx, key, token, mode)
+	start, ok, err := s.tryAcquire(ctx, key, token, mode)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if ok {
-		return s.makeUnlock(key, token), nil
+		return s.hold(ctx, key, token, start)
 	}
 
 	// Slow path: retry until conflicting holders release or their leases expire.
@@ -117,24 +125,24 @@ func (s *Store) acquireLock(ctx context.Context, kind, atespace, name string, mo
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case <-ticker.C:
 		}
-		ok, err := s.tryAcquire(ctx, key, token, mode)
+		start, ok, err := s.tryAcquire(ctx, key, token, mode)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if ok {
-			return s.makeUnlock(key, token), nil
+			return s.hold(ctx, key, token, start)
 		}
 	}
 }
 
 // tryAcquire atomically purges expired leases for key and inserts a new lease
-// row if no conflicting lease is currently held.
-func (s *Store) tryAcquire(ctx context.Context, key, token string, mode lockMode) (bool, error) {
-	var acquired bool
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+// row if no conflicting lease is currently held. start is a local time before
+// the database set the expiry of the new row.
+func (s *Store) tryAcquire(ctx context.Context, key, token string, mode lockMode) (start time.Time, acquired bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// 1. Serialize concurrent RLock/Lock attempts on the same key (2-arg int4
 		// advisory lock space, released automatically when BeginFunc commits).
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('ax:lock'), hashtext($1))`, key); err != nil {
@@ -161,6 +169,7 @@ func (s *Store) tryAcquire(ctx context.Context, key, token string, mode lockMode
 		}
 
 		// 4. No conflict: record this holder's lease row.
+		start = time.Now()
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO locks (key, token, mode, expires_at)
 			VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 millisecond')`,
@@ -172,46 +181,76 @@ func (s *Store) tryAcquire(ctx context.Context, key, token string, mode lockMode
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, ctxErr
+			return start, false, ctxErr
 		}
-		return false, fmt.Errorf("acquiring lock %s (%s): %w", key, mode, err)
+		return start, false, fmt.Errorf("acquiring lock %s (%s): %w", key, mode, err)
 	}
-	return acquired, nil
+	return start, acquired, nil
 }
 
 func (s *Store) ttlMillis() int64 {
 	return max(s.opts.LockTTL.Milliseconds(), 1)
 }
 
-// makeUnlock starts lease renewal for an acquired lock and returns an
-// idempotent function that stops renewal and releases the lock.
-func (s *Store) makeUnlock(key, token string) func() {
+// leaseLeft is the time until the local expiry of a lease whose database
+// expiry was set after start.
+func (s *Store) leaseLeft(start time.Time) time.Duration {
+	return time.Until(start.Add(s.opts.LockTTL * 5 / 6))
+}
+
+// hold starts the renewal of an acquired lease and returns the context for the
+// work under the lock, and an idempotent function that releases the lock.
+func (s *Store) hold(ctx context.Context, key, token string, start time.Time) (context.Context, func(), error) {
+	if s.leaseLeft(start) <= 0 {
+		s.release(key, token)
+		return nil, nil, fmt.Errorf("acquiring lock %s took longer than its lease: %w", key, lock.ErrLockLost)
+	}
+	held, end := lock.WithLease(ctx)
+	var lost sync.Once
+	lose := func() {
+		lost.Do(func() {
+			slog.Error("lock lease lost before release", "key", key)
+			end(lock.ErrLockLost)
+		})
+	}
+	// A timer, not the renewal, ends the lease, so a blocked renewal cannot
+	// delay the loss.
+	expiry := time.AfterFunc(s.leaseLeft(start), lose)
+
+	// The renewal continues after ctx ends: the lock is held until unlock.
 	renewCtx, cancelRenew := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.renew(renewCtx, key, token)
+		s.renew(renewCtx, key, token, expiry, lose)
 	}()
 
 	var once sync.Once
-	return func() {
+	return held, func() {
 		once.Do(func() {
 			cancelRenew()
 			<-done
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, err := s.pool.Exec(ctx, `DELETE FROM locks WHERE key = $1 AND token = $2`, key, token)
-			if err != nil {
-				// The lease will expire on its own after LockTTL.
-				slog.Warn("releasing lock", "key", key, "error", err)
-			}
+			expiry.Stop()
+			end(nil)
+			s.release(key, token)
 		})
+	}, nil
+}
+
+// release deletes the lease row of key and token.
+func (s *Store) release(key, token string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := s.pool.Exec(ctx, `DELETE FROM locks WHERE key = $1 AND token = $2`, key, token)
+	if err != nil {
+		// The lease will expire on its own after LockTTL.
+		slog.Warn("releasing lock", "key", key, "error", err)
 	}
 }
 
 // renew periodically extends the lease of the lock identified by key/token
-// until ctx is canceled or the lock is found to be no longer held by token.
-func (s *Store) renew(ctx context.Context, key, token string) {
+// until ctx is canceled or the lease is lost. Each success moves expiry.
+func (s *Store) renew(ctx context.Context, key, token string, expiry *time.Timer, lose func()) {
 	interval := max(s.opts.LockTTL/3, time.Millisecond)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -223,6 +262,7 @@ func (s *Store) renew(ctx context.Context, key, token string) {
 		case <-ticker.C:
 		}
 
+		start := time.Now()
 		renewCtx, cancel := context.WithTimeout(ctx, interval)
 		tag, err := s.pool.Exec(renewCtx, `
 			UPDATE locks SET expires_at = clock_timestamp() + $3 * interval '1 millisecond'
@@ -233,15 +273,20 @@ func (s *Store) renew(ctx context.Context, key, token string) {
 			return
 		}
 		if err != nil {
-			// Transient error: keep trying on the next tick while the
-			// remaining lease still covers us.
+			// Transient error: keep trying on the next tick. The expiry timer
+			// decides when the lease is lost.
 			slog.Warn("renewing lock lease", "key", key, "error", err)
 			continue
 		}
 		if tag.RowsAffected() == 0 {
-			// The lease expired and was taken over; there is nothing left to renew.
-			slog.Error("lock lease lost before release", "key", key)
+			// The lease expired and was taken over.
+			lose()
 			return
 		}
+		if !expiry.Stop() {
+			// The timer already fired: the lease stays lost.
+			return
+		}
+		expiry.Reset(s.leaseLeft(start))
 	}
 }

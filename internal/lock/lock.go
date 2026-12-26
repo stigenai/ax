@@ -50,13 +50,18 @@ type Locker interface {
 	// Lock acquires an exclusive lock for the specified resource.
 	// It blocks until no other shared or exclusive locks are held on the
 	// resource, or ctx is cancelled. The returned function releases the lock.
-	Lock(ctx context.Context, kind, atespace, name string) (unlock func(), err error)
+	//
+	// The caller must do all work under the lock with the returned context. It
+	// ends when ctx ends, when the lock is released, and, with cause
+	// ErrLockLost, when the lock is lost.
+	Lock(ctx context.Context, kind, atespace, name string) (held context.Context, unlock func(), err error)
 
 	// RLock acquires a shared read lock for the specified resource.
 	// Multiple callers may hold RLock concurrently on the same resource, while
 	// any exclusive Lock call waits until all RLock holders release (and vice
-	// versa). The returned function releases the shared lock.
-	RLock(ctx context.Context, kind, atespace, name string) (unlock func(), err error)
+	// versa). The returned function releases the shared lock. The returned
+	// context is as for Lock.
+	RLock(ctx context.Context, kind, atespace, name string) (held context.Context, unlock func(), err error)
 }
 
 type leaseKey struct{}
@@ -109,18 +114,19 @@ func NewMemoryLocker() *MemoryLocker {
 }
 
 // Lock acquires an exclusive lock on (kind, atespace, name).
-func (m *MemoryLocker) Lock(ctx context.Context, kind, atespace, name string) (func(), error) {
+// A MemoryLocker cannot lose a lock, so the held context is ctx.
+func (m *MemoryLocker) Lock(ctx context.Context, kind, atespace, name string) (context.Context, func(), error) {
 	return m.acquire(ctx, kind, atespace, name, false)
 }
 
 // RLock acquires a shared lock on (kind, atespace, name).
-func (m *MemoryLocker) RLock(ctx context.Context, kind, atespace, name string) (func(), error) {
+func (m *MemoryLocker) RLock(ctx context.Context, kind, atespace, name string) (context.Context, func(), error) {
 	return m.acquire(ctx, kind, atespace, name, true)
 }
 
-func (m *MemoryLocker) acquire(ctx context.Context, kind, atespace, name string, shared bool) (func(), error) {
+func (m *MemoryLocker) acquire(ctx context.Context, kind, atespace, name string, shared bool) (context.Context, func(), error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	key := Key(kind, atespace, name)
 
@@ -162,12 +168,12 @@ func (m *MemoryLocker) acquire(ctx context.Context, kind, atespace, name string,
 			<-locked
 			releaseRef()
 		}()
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	case <-locked:
 	}
 
 	var once sync.Once
-	return func() {
+	return ctx, func() {
 		once.Do(releaseRef)
 	}, nil
 }

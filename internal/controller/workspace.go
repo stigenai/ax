@@ -349,7 +349,8 @@ func (m *WorkspaceManager) ensureSnapshotTag(ctx context.Context, ws *v1alpha1.W
 	// which already holds the exclusive Workspace Lock), then coalesce same-tag
 	// builders via an exclusive per-Tag Lock.
 	if holdWorkspaceRLock {
-		wsUnlock, err := m.locker.RLock(ctx, "workspace", atespace, wsName)
+		var wsUnlock func()
+		ctx, wsUnlock, err = m.locker.RLock(ctx, "workspace", atespace, wsName)
 		if err != nil {
 			return "", fmt.Errorf("acquiring shared lock on workspace %s/%s: %w", atespace, wsName, err)
 		}
@@ -360,7 +361,7 @@ func (m *WorkspaceManager) ensureSnapshotTag(ctx context.Context, ws *v1alpha1.W
 		}
 	}
 
-	unlock, err := m.locker.Lock(ctx, "workspace-tag", atespace, tagName)
+	ctx, unlock, err := m.locker.Lock(ctx, "workspace-tag", atespace, tagName)
 	if err != nil {
 		return "", fmt.Errorf("locking workspace tag %s/%s: %w", atespace, tagName, err)
 	}

@@ -79,7 +79,7 @@ func (s *Server) CreateWorkspace(ctx context.Context, req *v1alpha1.CreateWorksp
 	ws.Metadata = defaultMetadata(ws.Metadata, nil)
 
 	atespace, wsName := ws.Metadata.Atespace, ws.Metadata.Name
-	unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
+	ctx, unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
 	if err != nil {
 		return nil, status.Errorf(codes.Aborted, "locking workspace %s/%s: %v", atespace, wsName, err)
 	}
@@ -179,7 +179,7 @@ func (s *Server) DeleteWorkspace(ctx context.Context, req *v1alpha1.DeleteWorksp
 	wsName := req.Name
 
 	// Acquire exclusive lock for this workspace.
-	unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
+	ctx, unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
 	if err != nil {
 		return nil, status.Errorf(codes.Aborted, "locking workspace %s/%s: %v", atespace, wsName, err)
 	}
