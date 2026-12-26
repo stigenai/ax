@@ -103,11 +103,11 @@ func TestRun_KeepsServingAfterCommandExits(t *testing.T) {
 func TestRun_StopsRunningCommandOnCancel(t *testing.T) {
 	h := newHarness(t)
 	// A shell with a sleeping child: the whole process group must be stopped.
-	h.task.Spec.Commands = []string{"sh", "-c", "sleep 30; sleep 30"}
+	ready := filepath.Join(t.TempDir(), "ready")
+	h.task.Spec.Commands = []string{"sh", "-c", `sleep 30 & : > "$1"; wait`, "sh", ready}
 	h.start(t)
 
-	// Give the command a moment to start before cancelling.
-	time.Sleep(100 * time.Millisecond)
+	waitCommandReady(t, ready)
 	h.cancel()
 
 	h.waitFinished(t, 5*time.Second)
@@ -131,10 +131,11 @@ func TestRun_StopGracePeriodLetsCommandSaveWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.cfg.StopGracePeriod = tc.grace
-			h.task.Spec.Commands = []string{"sh", "-c", "trap 'sleep 2; exit 0' TERM; sleep 60 & wait"}
+			ready := filepath.Join(t.TempDir(), "ready")
+			h.task.Spec.Commands = []string{"sh", "-c", `trap 'sleep 2; exit 0' TERM; sleep 60 & : > "$1"; wait`, "sh", ready}
 			h.start(t)
 
-			time.Sleep(100 * time.Millisecond)
+			waitCommandReady(t, ready)
 			h.cancel()
 
 			h.waitFinished(t, 30*time.Second)
@@ -144,6 +145,20 @@ func TestRun_StopGracePeriodLetsCommandSaveWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+func waitCommandReady(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("command did not signal readiness")
 }
 
 func TestRun_WithoutCommandWaitsForContext(t *testing.T) {
