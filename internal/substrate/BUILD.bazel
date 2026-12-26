@@ -27,6 +27,7 @@ go_test(
         "client_test.go",
         "get_actor_test.go",
         "list_actors_test.go",
+        "wakeup_timeout_test.go",
     ],
     embed = [":substrate"],
     deps = [
