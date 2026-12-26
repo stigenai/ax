@@ -305,7 +305,7 @@ func TestRestartKeepsTasksAndReleasesLocks(t *testing.T) {
 }
 
 func TestSharedRLockAndExclusiveLock(t *testing.T) {
-	ttl := 300 * time.Millisecond
+	ttl := time.Second
 	s := openTest(t, Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond})
 	ctx := t.Context()
 
