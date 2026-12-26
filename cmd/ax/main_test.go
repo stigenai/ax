@@ -672,6 +672,13 @@ func TestParseGlobalArgs(t *testing.T) {
 	}
 }
 
+func TestRunStdioRequiresCommand(t *testing.T) {
+	err := runSSH("", "", "", "", []string{"task123"}, true)
+	if err == nil || err.Error() != "usage: ax stdio <task-name> -- <command> [args...]" {
+		t.Fatalf("got %v, want stdio command usage", err)
+	}
+}
+
 func TestParseSSHArgs(t *testing.T) {
 	tests := []struct {
 		name        string

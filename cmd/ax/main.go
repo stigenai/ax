@@ -1163,7 +1163,7 @@ func runSSH(serverURL, atespace, kubeContext, axNamespace string, args []string,
 		return err
 	}
 	if stdio && len(strings.TrimPrefix(strings.Join(args[1:], " "), "--")) == 0 {
-		return errors.New("usage: ax stdio <task-name> -- command...")
+		return errors.New("usage: ax stdio <task-name> -- <command> [args...]")
 	}
 
 	client, conn, err := getAXClient(serverURL)

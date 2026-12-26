@@ -21,7 +21,7 @@ import (
 )
 
 func TestRunSetupCommandWithTimeout(t *testing.T) {
-	out, err := runSetupCommandWithTimeout(t.Context(), "echo starting && sleep 30", t.TempDir(), 100*time.Millisecond)
+	out, err := runSetupCommandWithTimeout(t.Context(), "echo starting && sleep 30", t.TempDir(), time.Second)
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("runSetupCommandWithTimeout() = %v, want error containing %q", err, "timed out")
 	}

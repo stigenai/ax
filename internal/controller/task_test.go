@@ -987,21 +987,26 @@ func startPushRunner(t *testing.T) string {
 	workspace.AXDir, runner.DefaultWorkspacePath = filepath.Join(dir, "ax"), filepath.Join(dir, "workspace")
 	t.Cleanup(func() { workspace.AXDir, runner.DefaultWorkspacePath = origAXDir, origWSPath })
 
-	freePort := func() int {
-		lis, err := net.Listen("tcp", "127.0.0.1:0")
+	listen := func() *net.TCPListener {
+		lis, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
 			t.Fatalf("finding a free port: %v", err)
 		}
-		defer lis.Close()
-		return lis.Addr().(*net.TCPAddr).Port
+		t.Cleanup(func() { lis.Close() })
+		return lis
 	}
-	port, noDrop := freePort(), false
+	probe, metadata := listen(), listen()
+	port, metadataPort := probe.Addr().(*net.TCPAddr).Port, metadata.Addr().(*net.TCPAddr).Port
+	// ponytail: Another process can take these ports after close. Pass listeners to the runner if this recurs.
+	probe.Close()
+	metadata.Close()
+	noDrop := false
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- runner.Run(ctx, runner.Config{
 			Port:           port,
-			MetadataPort:   freePort(),
+			MetadataPort:   metadataPort,
 			RunDir:         filepath.Join(dir, "run"),
 			AwaitPush:      true,
 			DropPrivileges: &noDrop,
