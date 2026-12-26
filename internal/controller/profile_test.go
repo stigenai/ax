@@ -197,6 +197,37 @@ func TestResolveProfileTemplate(t *testing.T) {
 	}
 }
 
+func TestResolveProfileTemplate_WakeupTimeout(t *testing.T) {
+	const defaultName = "ax-67f389856900aad7"
+	profile := &v1alpha1.Profile{Image: "img@sha256:abc"}
+	var overrideNames []string
+	for _, row := range []struct {
+		value string
+		want  int32
+	}{{"", 30}, {"120", 120}, {"121", 121}, {"30", 30}, {"invalid", 30}} {
+		t.Setenv("AX_WAKEUP_PROBE_TIMEOUT_SECONDS", row.value)
+		_, name, tmpl, err := controller.ResolveProfileTemplate("default", profile, "runner@sha256:r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tmpl.GetContainers()[0].GetWakeupProbe().GetTimeoutSeconds(); got != row.want {
+			t.Errorf("timeout with %q = %d, want %d", row.value, got, row.want)
+		}
+		if got := tmpl.GetMetadata().GetName(); got != name {
+			t.Errorf("template metadata name = %q, want %q", got, name)
+		}
+		if (name == defaultName) != (row.want == 30) {
+			t.Errorf("template name with %q = %q, default name is %q", row.value, name, defaultName)
+		}
+		if row.want != 30 {
+			overrideNames = append(overrideNames, name)
+		}
+	}
+	if overrideNames[0] == overrideNames[1] {
+		t.Errorf("distinct overrides share template name %q", overrideNames[0])
+	}
+}
+
 func TestProfileTemplateAtespace(t *testing.T) {
 	if got := controller.ProfileTemplateAtespace("team", &v1alpha1.Profile{AteTemplate: &v1alpha1.ObjectRef{Name: "t"}}); got != "team" {
 		t.Errorf("ProfileTemplateAtespace(team, no ateTemplate.atespace) = %q, want team", got)
