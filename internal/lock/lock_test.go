@@ -16,6 +16,7 @@ package lock_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -141,4 +142,71 @@ func TestMemoryLocker_SharedRLockAndExclusiveLock(t *testing.T) {
 		t.Fatalf("RLock after exclusive Lock released: %v", err)
 	}
 	rUnlock3()
+}
+
+func TestLeaseContext(t *testing.T) {
+	// done reports whether ctx ends within a short time.
+	done := func(ctx context.Context) bool {
+		select {
+		case <-ctx.Done():
+			return true
+		case <-time.After(50 * time.Millisecond):
+			return false
+		}
+	}
+	type leases struct {
+		parent             context.CancelFunc
+		loseOuter, loseIn  context.CancelCauseFunc
+		outer, outerDetach context.Context
+		inner, innerDetach context.Context
+	}
+	for _, tc := range []struct {
+		name string
+		act  func(l leases)
+		// whether outer, outerDetach, inner and innerDetach are done
+		want [4]bool
+	}{
+		{name: "held", act: func(leases) {}},
+		{name: "parent cancelled", act: func(l leases) { l.parent() }, want: [4]bool{true, false, true, false}},
+		{name: "parent cancelled, then lost", act: func(l leases) { l.parent(); l.loseOuter(lock.ErrLockLost) }, want: [4]bool{true, true, true, true}},
+		{name: "outer lost", act: func(l leases) { l.loseOuter(lock.ErrLockLost) }, want: [4]bool{true, true, true, true}},
+		{name: "inner lost", act: func(l leases) { l.loseIn(lock.ErrLockLost) }, want: [4]bool{false, false, true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			outer, loseOuter := lock.WithLease(parent)
+			defer loseOuter(nil)
+			inner, loseIn := lock.WithLease(outer)
+			defer loseIn(nil)
+			l := leases{cancel, loseOuter, loseIn, outer, lock.Detach(outer), inner, lock.Detach(inner)}
+			tc.act(l)
+			for i, ctx := range []context.Context{l.outer, l.outerDetach, l.inner, l.innerDetach} {
+				name := []string{"outer", "detached outer", "inner", "detached inner"}[i]
+				if got := done(ctx); got != tc.want[i] {
+					t.Errorf("%s done = %v, want %v", name, got, tc.want[i])
+				}
+				// A cancel by the parent keeps its own cause.
+				if tc.want[i] && tc.name != "parent cancelled" && tc.name != "parent cancelled, then lost" {
+					if cause := context.Cause(ctx); !errors.Is(cause, lock.ErrLockLost) {
+						t.Errorf("%s cause = %v, want ErrLockLost", name, cause)
+					}
+				}
+			}
+			if tc.name == "parent cancelled, then lost" {
+				for _, ctx := range []context.Context{l.outerDetach, l.innerDetach} {
+					if cause := context.Cause(ctx); !errors.Is(cause, lock.ErrLockLost) {
+						t.Errorf("detached cause = %v, want ErrLockLost", cause)
+					}
+				}
+			}
+		})
+	}
+
+	// Without a lease, Detach only drops the cancellation.
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := lock.Detach(parent).Err(); err != nil {
+		t.Errorf("Detach without a lease: %v, want a live context", err)
+	}
 }

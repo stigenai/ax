@@ -26,6 +26,9 @@ import (
 
 var (
 	ErrLockFailed = errors.New("failed to acquire lock")
+	// ErrLockLost is the cause of a held context that ends because its holder
+	// can no longer be sure that it owns the lock.
+	ErrLockLost = errors.New("lock lease lost")
 )
 
 // Locker provides shared and exclusive locking per resource kind, atespace, and
@@ -54,6 +57,28 @@ type Locker interface {
 	// any exclusive Lock call waits until all RLock holders release (and vice
 	// versa). The returned function releases the shared lock.
 	RLock(ctx context.Context, kind, atespace, name string) (unlock func(), err error)
+}
+
+type leaseKey struct{}
+
+// WithLease returns the context for the work that a lock protects, and a
+// function that ends the lease. The context ends when ctx ends or when the
+// lease ends. A Locker that can lose a lock ends the lease with ErrLockLost.
+func WithLease(ctx context.Context) (context.Context, context.CancelCauseFunc) {
+	lease, end := context.WithCancelCause(Detach(ctx))
+	op, cancel := context.WithCancelCause(ctx)
+	context.AfterFunc(lease, func() { cancel(context.Cause(lease)) })
+	return context.WithValue(op, leaseKey{}, lease), end
+}
+
+// Detach returns a context that ignores the cancellation of ctx but ends when
+// a lease that ctx holds ends. Use it for cleanup that must outlive a request
+// and must not run after its lock is lost.
+func Detach(ctx context.Context) context.Context {
+	if lease, ok := ctx.Value(leaseKey{}).(context.Context); ok {
+		return lease
+	}
+	return context.WithoutCancel(ctx)
 }
 
 // Key formats the standard lock key.
