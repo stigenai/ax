@@ -15,12 +15,15 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,6 +212,7 @@ func TestUpdateWorkspaceStatus(t *testing.T) {
 // TestLockRenewsLeaseWhileHeld verifies that a held lock outlives its TTL
 // (because it is renewed) and that waiters acquire it only after release.
 func TestLockRenewsLeaseWhileHeld(t *testing.T) {
+	logs := captureLog(t)
 	ttl := 300 * time.Millisecond
 	s := openTest(t, Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond})
 	ctx := context.Background()
@@ -242,6 +246,11 @@ func TestLockRenewsLeaseWhileHeld(t *testing.T) {
 		t.Fatalf("Lock after release: %v", err)
 	}
 	unlock2()
+	// Neither released lease reports a loss when its deadline passes.
+	time.Sleep(ttl)
+	if n := logs.losses(); n != 0 {
+		t.Fatalf("lease loss logs = %d, want 0", n)
+	}
 }
 
 func countLocks(t *testing.T, s *Store) int {
@@ -266,10 +275,37 @@ func awaitLoss(t *testing.T, held context.Context, timeout time.Duration) {
 	}
 }
 
+// captureLog collects the default slog output for the rest of the test.
+func captureLog(t *testing.T) *syncBuffer {
+	t.Helper()
+	buf := &syncBuffer{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return buf
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) losses() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Count(s.b.String(), "lock lease lost before release")
+}
+
 // A renewal that the database does not answer in time ends the holder's
 // context, so the holder cannot write after another one takes the lock.
 func TestLockCancelsHolderWhenRenewalStalls(t *testing.T) {
-	const ttl = 600 * time.Millisecond
+	const ttl = 1200 * time.Millisecond
 	for _, tc := range []struct {
 		name string
 		lock func(s *Store, ctx context.Context) (context.Context, func(), error)
@@ -282,6 +318,7 @@ func TestLockCancelsHolderWhenRenewalStalls(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
 			s := openTest(t, Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond})
 			ctx := t.Context()
 			held, unlock, err := tc.lock(s, ctx)
@@ -300,6 +337,14 @@ func TestLockCancelsHolderWhenRenewalStalls(t *testing.T) {
 				t.Fatal(err)
 			}
 			awaitLoss(t, held, 2*ttl)
+			// The holder stops before another one can take the lock.
+			var leased bool
+			if err := s.pool.QueryRow(ctx, `SELECT expires_at > clock_timestamp() FROM locks`).Scan(&leased); err != nil {
+				t.Fatal(err)
+			}
+			if !leased {
+				t.Fatal("the database lease expired before the holder's context ended")
+			}
 
 			task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Atespace: "default", Name: "stall"}}
 			if err := s.SaveTask(held, task); err == nil {
@@ -307,6 +352,18 @@ func TestLockCancelsHolderWhenRenewalStalls(t *testing.T) {
 			}
 			if _, err := s.GetTask(ctx, "default", "stall"); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("GetTask after the loss = %v, want ErrNotFound", err)
+			}
+
+			// A renewal that then finds no row does not report the loss again.
+			if _, err := tx.Exec(ctx, `DELETE FROM locks`); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(ttl)
+			if n := logs.losses(); n != 1 {
+				t.Fatalf("lease loss logs = %d, want 1", n)
 			}
 		})
 	}

@@ -283,10 +283,8 @@ func (s *Store) renew(ctx context.Context, key, token string, expiry *time.Timer
 			lose()
 			return
 		}
-		if !expiry.Stop() {
-			// The timer already fired: the lease stays lost.
-			return
-		}
+		// A lease that the timer already ended stays lost: its context cannot
+		// become live again.
 		expiry.Reset(s.leaseLeft(start))
 	}
 }
