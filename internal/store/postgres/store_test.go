@@ -396,6 +396,49 @@ func TestLockCancelsHolderWhenLeaseRowIsGone(t *testing.T) {
 	}
 }
 
+// onFirstRenewal runs the PL/pgSQL action in the first UPDATE of a lease row.
+// The sequence renew_calls counts the UPDATEs, also the ones that fail.
+func onFirstRenewal(t *testing.T, s *Store, action string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if _, err := s.pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS on_renew ON locks; DROP FUNCTION IF EXISTS on_renew(); DROP SEQUENCE IF EXISTS renew_calls`); err != nil {
+			t.Errorf("removing the trigger: %v", err)
+		}
+	})
+	if _, err := s.pool.Exec(t.Context(), `
+		CREATE SEQUENCE renew_calls;
+		CREATE FUNCTION on_renew() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('renew_calls') = 1 THEN `+action+`; END IF; RETURN NEW; END $$;
+		CREATE TRIGGER on_renew AFTER UPDATE ON locks FOR EACH ROW EXECUTE FUNCTION on_renew()`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One renewal that fails does not end the holder's context: a later renewal
+// keeps the lease.
+func TestLockKeepsHolderAfterOneRenewalError(t *testing.T) {
+	const ttl = 3 * time.Second
+	s := openTest(t, Options{LockTTL: ttl})
+	onFirstRenewal(t, s, `RAISE EXCEPTION 'renewal fails one time'`)
+	held, unlock, err := s.Lock(t.Context(), "task", "default", "flaky")
+	if err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	defer unlock()
+
+	select {
+	case <-held.Done():
+		t.Fatalf("held context ended after one renewal error: %v", context.Cause(held))
+	case <-time.After(ttl + ttl/3):
+	}
+	var calls int
+	if err := s.pool.QueryRow(t.Context(), `SELECT last_value FROM renew_calls`).Scan(&calls); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 2 {
+		t.Fatalf("renewals = %d, want a failed one and a later one", calls)
+	}
+}
+
 // An acquire that takes longer than the lease must not return a lock that
 // another holder can already take.
 func TestLockFailsWhenAcquireOutlastsLease(t *testing.T) {
