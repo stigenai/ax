@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -300,6 +301,11 @@ const (
 // the PerTemplateSnapshotLocation preview feature gate enabled. Leaving snapshotsBucket empty uses
 // Substrate's cluster-wide snapshot storage location.
 func BuildActorTemplate(atespace, name, image, runnerVolumeImage string, envMap map[string]string, snapshotsBucket string, resources *ateapipb.ResourceRequirements) *ateapipb.ActorTemplate {
+	wakeupTimeoutSeconds := int32(30)
+	if n, err := strconv.ParseInt(os.Getenv("AX_WAKEUP_PROBE_TIMEOUT_SECONDS"), 10, 32); err == nil && n > 0 && n <= 3600 {
+		wakeupTimeoutSeconds = int32(n)
+	}
+
 	if atespace == "" {
 		atespace = v1alpha1.DefaultAtespace
 	}
@@ -341,6 +347,7 @@ func BuildActorTemplate(atespace, name, image, runnerVolumeImage string, envMap 
 			Command: []string{path.Join(v1alpha1.RunnerMountPath, "ax-runner")},
 			Env:     envList,
 			WakeupProbe: &ateapipb.WakeupProbe{
+				TimeoutSeconds: wakeupTimeoutSeconds,
 				HttpGet: &ateapipb.HttpGetAction{
 					Path: "/readyz",
 					Port: 80,
