@@ -233,6 +233,7 @@ func main() {
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go srv.WatchOrphanActors(ctx, 5*time.Minute)
 	defer cancel()
 
 	go func() {
