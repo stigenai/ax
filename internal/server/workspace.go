@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/ax/internal/apivalidation"
+	"github.com/google/ax/internal/lock"
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/internal/substrate"
 	"github.com/google/ax/pkg/apis/v1alpha1"
@@ -79,7 +80,7 @@ func (s *Server) CreateWorkspace(ctx context.Context, req *v1alpha1.CreateWorksp
 	ws.Metadata = defaultMetadata(ws.Metadata, nil)
 
 	atespace, wsName := ws.Metadata.Atespace, ws.Metadata.Name
-	unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
+	ctx, unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
 	if err != nil {
 		return nil, status.Errorf(codes.Aborted, "locking workspace %s/%s: %v", atespace, wsName, err)
 	}
@@ -152,8 +153,9 @@ func (s *Server) prepareWorkspace(ctx context.Context, ws *v1alpha1.Workspace, s
 	ws.Status = st
 
 	// Use an independent context for persisting status so a canceled or timed-out
-	// client RPC still records the status in the store.
-	statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workspaceStatusUpdateTimeout)
+	// client RPC still records the status in the store. A lost workspace lock
+	// stops the write: it can overwrite the new holder's status.
+	statusCtx, cancel := context.WithTimeout(lock.Detach(ctx), workspaceStatusUpdateTimeout)
 	defer cancel()
 	if err := s.store.UpdateWorkspaceStatus(statusCtx, atespace, wsName, st); err != nil {
 		return nil, status.Errorf(codes.Internal, "updating workspace status: %v", err)
@@ -179,7 +181,7 @@ func (s *Server) DeleteWorkspace(ctx context.Context, req *v1alpha1.DeleteWorksp
 	wsName := req.Name
 
 	// Acquire exclusive lock for this workspace.
-	unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
+	ctx, unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
 	if err != nil {
 		return nil, status.Errorf(codes.Aborted, "locking workspace %s/%s: %v", atespace, wsName, err)
 	}

@@ -26,6 +26,7 @@ go_test(
     srcs = ["store_test.go"],
     embed = [":postgres"],
     deps = [
+        "//internal/lock",
         "//internal/store",
         "//pkg/apis/v1alpha1",
         "@com_github_jackc_pgx_v5//:pgx",

@@ -15,15 +15,19 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/ax/internal/lock"
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	"github.com/jackc/pgx/v5"
@@ -208,34 +212,305 @@ func TestUpdateWorkspaceStatus(t *testing.T) {
 // TestLockRenewsLeaseWhileHeld verifies that a held lock outlives its TTL
 // (because it is renewed) and that waiters acquire it only after release.
 func TestLockRenewsLeaseWhileHeld(t *testing.T) {
-	ttl := 300 * time.Millisecond
+	logs := captureLog(t)
+	// A renewal has TTL/2 to succeed, so a short TTL fails on a slow Postgres.
+	ttl := time.Second
 	s := openTest(t, Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond})
 	ctx := context.Background()
 
-	unlock, err := s.Lock(ctx, "task", "default", "renew")
+	held, unlock, err := s.Lock(ctx, "task", "default", "renew")
 	if err != nil {
 		t.Fatalf("Lock: %v", err)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 4*ttl)
 	defer cancel()
-	if _, err := s.Lock(waitCtx, "task", "default", "renew"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := s.Lock(waitCtx, "task", "default", "renew"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected contender deadline while lease was held, got %v", err)
 	}
+	// The renewals keep the holder's context live past the TTL.
+	if err := held.Err(); err != nil {
+		t.Fatalf("held context after 4 TTLs: %v (cause %v)", err, context.Cause(held))
+	}
 	unlock()
+	unlock()
+	if cause := context.Cause(held); !errors.Is(cause, context.Canceled) {
+		t.Fatalf("held context cause after unlock = %v, want Canceled", cause)
+	}
+	if n := countLocks(t, s); n != 0 {
+		t.Fatalf("lease rows after unlock = %d, want 0", n)
+	}
 
 	acquireCtx, cancel2 := context.WithTimeout(ctx, ttl)
 	defer cancel2()
-	unlock2, err := s.Lock(acquireCtx, "task", "default", "renew")
+	_, unlock2, err := s.Lock(acquireCtx, "task", "default", "renew")
 	if err != nil {
 		t.Fatalf("Lock after release: %v", err)
 	}
 	unlock2()
+	// Neither released lease reports a loss when its deadline passes.
+	time.Sleep(ttl)
+	if n := logs.losses(); n != 0 {
+		t.Fatalf("lease loss logs = %d, want 0", n)
+	}
+}
+
+func countLocks(t *testing.T, s *Store) int {
+	t.Helper()
+	var n int
+	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM locks`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// awaitLoss fails unless held ends with ErrLockLost within timeout.
+func awaitLoss(t *testing.T, held context.Context, timeout time.Duration) {
+	t.Helper()
+	select {
+	case <-held.Done():
+	case <-time.After(timeout):
+		t.Fatalf("held context is live after %v, want ErrLockLost", timeout)
+	}
+	if cause := context.Cause(held); !errors.Is(cause, lock.ErrLockLost) {
+		t.Fatalf("held context cause = %v, want ErrLockLost", cause)
+	}
+}
+
+// captureLog collects the default slog output for the rest of the test.
+func captureLog(t *testing.T) *syncBuffer {
+	t.Helper()
+	buf := &syncBuffer{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return buf
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) losses() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Count(s.b.String(), "lock lease lost before release")
+}
+
+// A renewal that the database does not answer in time ends the holder's
+// context, so the holder cannot write after another one takes the lock.
+func TestLockCancelsHolderWhenRenewalStalls(t *testing.T) {
+	const ttl = 1200 * time.Millisecond
+	for _, tc := range []struct {
+		name string
+		lock func(s *Store, ctx context.Context) (context.Context, func(), error)
+	}{
+		{name: "Lock", lock: func(s *Store, ctx context.Context) (context.Context, func(), error) {
+			return s.Lock(ctx, "task", "default", "stall")
+		}},
+		{name: "RLock", lock: func(s *Store, ctx context.Context) (context.Context, func(), error) {
+			return s.RLock(ctx, "task", "default", "stall")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
+			s := openTest(t, Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond})
+			ctx := t.Context()
+			held, unlock, err := tc.lock(s, ctx)
+			if err != nil {
+				t.Fatalf("lock: %v", err)
+			}
+			defer unlock()
+
+			// A second session keeps the lease row locked, so every renewal waits.
+			tx, err := s.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM locks FOR UPDATE`); err != nil {
+				t.Fatal(err)
+			}
+			awaitLoss(t, held, 2*ttl)
+			// The holder stops before another one can take the lock.
+			var leased bool
+			if err := s.pool.QueryRow(ctx, `SELECT expires_at > clock_timestamp() FROM locks`).Scan(&leased); err != nil {
+				t.Fatal(err)
+			}
+			if !leased {
+				t.Fatal("the database lease expired before the holder's context ended")
+			}
+
+			task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Atespace: "default", Name: "stall"}}
+			if err := s.SaveTask(held, task); err == nil {
+				t.Fatal("SaveTask after the loss succeeded")
+			}
+			if _, err := s.GetTask(ctx, "default", "stall"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("GetTask after the loss = %v, want ErrNotFound", err)
+			}
+
+			// A renewal that then finds no row does not report the loss again.
+			if _, err := tx.Exec(ctx, `DELETE FROM locks`); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(ttl)
+			if n := logs.losses(); n != 1 {
+				t.Fatalf("lease loss logs = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A renewal that finds no lease row ends the holder's context at once.
+func TestLockCancelsHolderWhenLeaseRowIsGone(t *testing.T) {
+	const ttl = 3 * time.Second
+	s := openTest(t, Options{LockTTL: ttl})
+	ctx := t.Context()
+	held, unlock, err := s.Lock(ctx, "task", "default", "gone")
+	if err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	defer unlock()
+	other, unlockOther, err := s.Lock(ctx, "task", "default", "other")
+	if err != nil {
+		t.Fatalf("Lock(other): %v", err)
+	}
+	defer unlockOther()
+
+	if _, err := s.pool.Exec(ctx, `DELETE FROM locks WHERE key = $1`, lock.Key("task", "default", "gone")); err != nil {
+		t.Fatal(err)
+	}
+	// The first renewal is at TTL/3, and the local deadline at 5/6 of the TTL.
+	awaitLoss(t, held, 2*time.Second)
+	if err := other.Err(); err != nil {
+		t.Fatalf("context of the other key: %v", err)
+	}
+}
+
+// onFirstRenewal runs the PL/pgSQL action in the first UPDATE of a lease row.
+// The sequence renew_calls counts the UPDATEs, also the ones that fail.
+func onFirstRenewal(t *testing.T, s *Store, action string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if _, err := s.pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS on_renew ON locks; DROP FUNCTION IF EXISTS on_renew(); DROP SEQUENCE IF EXISTS renew_calls`); err != nil {
+			t.Errorf("removing the trigger: %v", err)
+		}
+	})
+	if _, err := s.pool.Exec(t.Context(), `
+		CREATE SEQUENCE renew_calls;
+		CREATE FUNCTION on_renew() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('renew_calls') = 1 THEN `+action+`; END IF; RETURN NEW; END $$;
+		CREATE TRIGGER on_renew AFTER UPDATE ON locks FOR EACH ROW EXECUTE FUNCTION on_renew()`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One renewal that fails does not end the holder's context: a later renewal
+// keeps the lease.
+func TestLockKeepsHolderAfterOneRenewalError(t *testing.T) {
+	const ttl = 3 * time.Second
+	s := openTest(t, Options{LockTTL: ttl})
+	onFirstRenewal(t, s, `RAISE EXCEPTION 'renewal fails one time'`)
+	held, unlock, err := s.Lock(t.Context(), "task", "default", "flaky")
+	if err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	defer unlock()
+
+	select {
+	case <-held.Done():
+		t.Fatalf("held context ended after one renewal error: %v", context.Cause(held))
+	case <-time.After(ttl + ttl/3):
+	}
+	var calls int
+	if err := s.pool.QueryRow(t.Context(), `SELECT last_value FROM renew_calls`).Scan(&calls); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 2 {
+		t.Fatalf("renewals = %d, want a failed one and a later one", calls)
+	}
+}
+
+// The local deadline counts from before the renewal UPDATE. A slow renewal
+// that succeeds must not let the holder run past the database expiry.
+func TestLockDeadlineCountsFromBeforeSlowRenewal(t *testing.T) {
+	const ttl = 6 * time.Second
+	s := openTest(t, Options{LockTTL: ttl})
+	// The delay is longer than TTL/6 and shorter than the TTL/3 renewal timeout.
+	onFirstRenewal(t, s, `PERFORM pg_sleep(1.5)`)
+	ctx := t.Context()
+	held, unlock, err := s.Lock(ctx, "task", "default", "late")
+	if err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	defer unlock()
+
+	for started := false; !started; {
+		if err := s.pool.QueryRow(ctx, `SELECT is_called FROM renew_calls`).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// This waits for the slow renewal to commit, then stalls all later ones.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM locks FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	awaitLoss(t, held, ttl)
+	var leased bool
+	if err := s.pool.QueryRow(ctx, `SELECT expires_at > clock_timestamp() FROM locks`).Scan(&leased); err != nil {
+		t.Fatal(err)
+	}
+	if !leased {
+		t.Fatal("the database lease expired before the holder's context ended")
+	}
+}
+
+// An acquire that takes longer than the lease must not return a lock that
+// another holder can already take.
+func TestLockFailsWhenAcquireOutlastsLease(t *testing.T) {
+	const ttl = 200 * time.Millisecond
+	s := openTest(t, Options{LockTTL: ttl})
+	ctx := t.Context()
+	t.Cleanup(func() {
+		if _, err := s.pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS slow_insert ON locks; DROP FUNCTION IF EXISTS slow_insert()`); err != nil {
+			t.Errorf("removing the trigger: %v", err)
+		}
+	})
+	if _, err := s.pool.Exec(ctx, `
+		CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(0.4); RETURN NEW; END';
+		CREATE TRIGGER slow_insert BEFORE INSERT ON locks FOR EACH ROW EXECUTE FUNCTION slow_insert()`); err != nil {
+		t.Fatal(err)
+	}
+	_, unlock, err := s.Lock(ctx, "task", "default", "slow")
+	if !errors.Is(err, lock.ErrLockLost) {
+		if err == nil {
+			unlock()
+		}
+		t.Fatalf("Lock = %v, want ErrLockLost", err)
+	}
+	if n := countLocks(t, s); n != 0 {
+		t.Fatalf("lease rows after the failed Lock = %d, want 0", n)
+	}
 }
 
 // TestLockTakesOverExpiredLease verifies that a lock orphaned by a crashed
 // holder becomes available once its lease expires.
 func TestLockTakesOverExpiredLease(t *testing.T) {
-	ttl := 200 * time.Millisecond
+	// The acquire fails if it takes 5/6 of the TTL, so allow a slow Postgres.
+	ttl := time.Second
 	s := openTest(t, Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond})
 	ctx := context.Background()
 
@@ -250,7 +525,7 @@ func TestLockTakesOverExpiredLease(t *testing.T) {
 	}
 	acquireCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	unlock, err := s.Lock(acquireCtx, "task", "default", "orphan")
+	_, unlock, err := s.Lock(acquireCtx, "task", "default", "orphan")
 	if err != nil {
 		t.Fatalf("Lock: %v", err)
 	}
@@ -265,7 +540,7 @@ func TestLockTakesOverExpiredLease(t *testing.T) {
 // reopened on the same database. The task must still be there, and the lock
 // must be takeable once its lease runs out.
 func TestRestartKeepsTasksAndReleasesLocks(t *testing.T) {
-	ttl := 300 * time.Millisecond
+	ttl := time.Second
 	opts := Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond}
 	s1 := openTest(t, opts)
 	ctx := context.Background()
@@ -273,7 +548,7 @@ func TestRestartKeepsTasksAndReleasesLocks(t *testing.T) {
 	if err := s1.SaveTask(ctx, task); err != nil {
 		t.Fatalf("SaveTask: %v", err)
 	}
-	if _, err := s1.Lock(ctx, "task", "default", "survivor"); err != nil {
+	if _, _, err := s1.Lock(ctx, "task", "default", "survivor"); err != nil {
 		t.Fatalf("Lock before restart: %v", err)
 	}
 	// Crash: close without calling unlock, so the lease is never released.
@@ -297,7 +572,7 @@ func TestRestartKeepsTasksAndReleasesLocks(t *testing.T) {
 
 	acquireCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	unlock, err := s2.Lock(acquireCtx, "task", "default", "survivor")
+	_, unlock, err := s2.Lock(acquireCtx, "task", "default", "survivor")
 	if err != nil {
 		t.Fatalf("Lock after restart: %v", err)
 	}
@@ -310,11 +585,11 @@ func TestSharedRLockAndExclusiveLock(t *testing.T) {
 	ctx := t.Context()
 
 	// Multiple shared RLock holders coexist and renew independently past ttl.
-	rUnlock1, err := s.RLock(ctx, "workspace", "default", "ws-rw")
+	_, rUnlock1, err := s.RLock(ctx, "workspace", "default", "ws-rw")
 	if err != nil {
 		t.Fatalf("first RLock: %v", err)
 	}
-	rUnlock2, err := s.RLock(ctx, "workspace", "default", "ws-rw")
+	_, rUnlock2, err := s.RLock(ctx, "workspace", "default", "ws-rw")
 	if err != nil {
 		t.Fatalf("second RLock: %v", err)
 	}
@@ -322,7 +597,7 @@ func TestSharedRLockAndExclusiveLock(t *testing.T) {
 	// Exclusive Lock must wait across multiple renewal intervals while RLock is held.
 	waitCtx, cancel := context.WithTimeout(ctx, 2*ttl)
 	defer cancel()
-	if _, err := s.Lock(waitCtx, "workspace", "default", "ws-rw"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := s.Lock(waitCtx, "workspace", "default", "ws-rw"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Lock while RLock held = %v, want DeadlineExceeded", err)
 	}
 
@@ -330,19 +605,19 @@ func TestSharedRLockAndExclusiveLock(t *testing.T) {
 	rUnlock1()
 	shortCtx, cancel2 := context.WithTimeout(ctx, 80*time.Millisecond)
 	defer cancel2()
-	if _, err := s.Lock(shortCtx, "workspace", "default", "ws-rw"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := s.Lock(shortCtx, "workspace", "default", "ws-rw"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Lock with one RLock remaining = %v, want DeadlineExceeded", err)
 	}
 
 	// Releasing the last RLock unblocks exclusive Lock, which in turn blocks RLock.
 	rUnlock2()
-	wUnlock, err := s.Lock(ctx, "workspace", "default", "ws-rw")
+	_, wUnlock, err := s.Lock(ctx, "workspace", "default", "ws-rw")
 	if err != nil {
 		t.Fatalf("Lock after all RLock released: %v", err)
 	}
 	shortCtx2, cancel3 := context.WithTimeout(ctx, 80*time.Millisecond)
 	defer cancel3()
-	if _, err := s.RLock(shortCtx2, "workspace", "default", "ws-rw"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := s.RLock(shortCtx2, "workspace", "default", "ws-rw"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("RLock while exclusive Lock held = %v, want DeadlineExceeded", err)
 	}
 	wUnlock()
@@ -367,12 +642,12 @@ func TestSchemaUpgradesLegacySingleColumnLocksPK(t *testing.T) {
 		t.Fatalf("createSchema upgrade: %v", err)
 	}
 
-	u1, err := s.RLock(ctx, "workspace", "default", "upgraded")
+	_, u1, err := s.RLock(ctx, "workspace", "default", "upgraded")
 	if err != nil {
 		t.Fatalf("first RLock after upgrade: %v", err)
 	}
 	defer u1()
-	u2, err := s.RLock(ctx, "workspace", "default", "upgraded")
+	_, u2, err := s.RLock(ctx, "workspace", "default", "upgraded")
 	if err != nil {
 		t.Fatalf("second RLock after upgrade: %v", err)
 	}
