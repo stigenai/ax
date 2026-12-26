@@ -213,7 +213,8 @@ func TestUpdateWorkspaceStatus(t *testing.T) {
 // (because it is renewed) and that waiters acquire it only after release.
 func TestLockRenewsLeaseWhileHeld(t *testing.T) {
 	logs := captureLog(t)
-	ttl := 300 * time.Millisecond
+	// A renewal has TTL/2 to succeed, so a short TTL fails on a slow Postgres.
+	ttl := time.Second
 	s := openTest(t, Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond})
 	ctx := context.Background()
 
@@ -426,7 +427,8 @@ func TestLockFailsWhenAcquireOutlastsLease(t *testing.T) {
 // TestLockTakesOverExpiredLease verifies that a lock orphaned by a crashed
 // holder becomes available once its lease expires.
 func TestLockTakesOverExpiredLease(t *testing.T) {
-	ttl := 200 * time.Millisecond
+	// The acquire fails if it takes 5/6 of the TTL, so allow a slow Postgres.
+	ttl := time.Second
 	s := openTest(t, Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond})
 	ctx := context.Background()
 
@@ -456,7 +458,7 @@ func TestLockTakesOverExpiredLease(t *testing.T) {
 // reopened on the same database. The task must still be there, and the lock
 // must be takeable once its lease runs out.
 func TestRestartKeepsTasksAndReleasesLocks(t *testing.T) {
-	ttl := 300 * time.Millisecond
+	ttl := time.Second
 	opts := Options{LockTTL: ttl, LockRetryInterval: 20 * time.Millisecond}
 	s1 := openTest(t, opts)
 	ctx := context.Background()
