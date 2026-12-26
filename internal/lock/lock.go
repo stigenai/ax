@@ -52,8 +52,8 @@ type Locker interface {
 	// resource, or ctx is cancelled. The returned function releases the lock.
 	//
 	// The caller must do all work under the lock with the returned context. It
-	// ends when ctx ends, when the lock is released, and, with cause
-	// ErrLockLost, when the lock is lost.
+	// ends when ctx ends. A Locker that can lose a lock also ends it, with
+	// cause ErrLockLost, when the lock is lost. Do not use it after unlock.
 	Lock(ctx context.Context, kind, atespace, name string) (held context.Context, unlock func(), err error)
 
 	// RLock acquires a shared read lock for the specified resource.
