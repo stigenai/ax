@@ -83,7 +83,7 @@ type profile struct {
 	workerLabels map[string]string
 }
 
-func (p profile) templateName(runnerImage string) string {
+func (p profile) templateName(runnerImage string, wakeupTimeoutSeconds int32) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00%d\x00%s",
 		p.image,
@@ -96,6 +96,9 @@ func (p profile) templateName(runnerImage string) string {
 		for _, k := range slices.Sorted(maps.Keys(p.workerLabels)) {
 			_, _ = fmt.Fprintf(h, "\x00selector\x00%s\x00%s", k, p.workerLabels[k])
 		}
+	}
+	if wakeupTimeoutSeconds != substrate.DefaultWakeupTimeoutSeconds {
+		_, _ = fmt.Fprintf(h, "\x00wakeupTimeoutSeconds\x00%d", wakeupTimeoutSeconds)
 	}
 	sum := h.Sum(nil)
 	return "ax-" + hex.EncodeToString(sum[:8])
@@ -127,7 +130,7 @@ func WithDefaultWorkerLabels(p *v1alpha1.Profile, defaults map[string]string) *v
 // Otherwise, omitted resource limits fall back to Substrate's default CPU/memory
 // limits, SnapshotConfig.PreferredFidelity defaults to SNAPSHOT_FIDELITY_ROOTFS,
 // and the content-addressed template ("ax-<16-char-sha256>", hashed over the
-// profile and runner volume image) is returned ready for EnsureActorTemplate.
+// profile, runner volume image, and nondefault wakeup timeout) is ready for EnsureActorTemplate.
 // runnerImage is mounted read-only into the template's container, which runs
 // the runner from it (see substrate.BuildActorTemplate).
 // A non-empty workerLabels becomes the template's worker_selector and is
@@ -171,14 +174,14 @@ func ResolveProfileTemplate(atespace string, p *v1alpha1.Profile, runnerImage st
 		snapshotFidelity: DefaultProfileSnapshotFidelity,
 		workerLabels:     p.GetWorkerLabels(),
 	}
-	name := resolved.templateName(runnerImage)
-
-	tmpl := substrate.BuildActorTemplate(atespace, name, image, runnerImage, nil, "", &ateapipb.ResourceRequirements{
+	tmpl := substrate.BuildActorTemplate(atespace, "", image, runnerImage, nil, "", &ateapipb.ResourceRequirements{
 		Limits: &ateapipb.Resources{
 			CpuMillicores: cpuMillicores,
 			MemoryBytes:   memoryBytes,
 		},
 	})
+	name := resolved.templateName(runnerImage, tmpl.GetContainers()[0].GetWakeupProbe().GetTimeoutSeconds())
+	tmpl.Metadata.Name = name
 	tmpl.SnapshotConfig.PreferredFidelity = resolved.snapshotFidelity
 	if len(resolved.workerLabels) > 0 {
 		tmpl.WorkerSelector = &ateapipb.Selector{MatchLabels: maps.Clone(resolved.workerLabels)}
