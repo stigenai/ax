@@ -186,8 +186,9 @@ func TestTransportCredentialsTable(t *testing.T) {
 			t.Fatalf("%s: %v", tt.addr, err)
 		}
 		info := creds.Info()
-		if target != tt.target || (info.SecurityProtocol == "tls") != tt.tls || info.ServerName != tt.serverName {
-			t.Errorf("%s: got %q %q %q, want %q tls=%v %q", tt.addr, target, info.SecurityProtocol, info.ServerName, tt.target, tt.tls, tt.serverName)
+		serverName := info.ServerName //nolint:staticcheck // gRPC exposes the configured name through this field.
+		if target != tt.target || (info.SecurityProtocol == "tls") != tt.tls || serverName != tt.serverName {
+			t.Errorf("%s: got %q %q %q, want %q tls=%v %q", tt.addr, target, info.SecurityProtocol, serverName, tt.target, tt.tls, tt.serverName)
 		}
 	}
 }
