@@ -320,6 +320,19 @@ func TestClient_DeleteActor_PropagatesRPCError(t *testing.T) {
 	}
 }
 
+func TestWakeupProbeTimeoutSeconds(t *testing.T) {
+	for env, want := range map[string]int32{
+		"": 30, "1": 1, "120": 120, "3600": 3600, "0": 30, "-5": 30,
+		"x": 30, "3601": 30, "2147483648": 30,
+	} {
+		t.Setenv("AX_WAKEUP_PROBE_TIMEOUT_SECONDS", env)
+		tmpl := BuildActorTemplate("", "test-tmpl", "", "", nil, "", nil)
+		if got := tmpl.GetContainers()[0].GetWakeupProbe().GetTimeoutSeconds(); got != want {
+			t.Errorf("env %q: got %d, want %d", env, got, want)
+		}
+	}
+}
+
 func TestBuildActorTemplate(t *testing.T) {
 	tmpl := BuildActorTemplate("", "test-tmpl", "ghcr.io/agent@sha256:abc", "", map[string]string{"FOO": "BAR"}, "", nil)
 	if tmpl.GetMetadata().GetAtespace() != "default" {
