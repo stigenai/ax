@@ -333,9 +333,10 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 }
 
 // deleteFailedCreate removes the actor of a task whose create failed. The
-// request's context may already be done, so it does not bound the removal.
+// request's context may already be done, so it does not bound the removal. A
+// lost task lock does: the actor can belong to the new holder.
 func (s *Server) deleteFailedCreate(ctx context.Context, task *v1alpha1.Task) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	ctx, cancel := context.WithTimeout(lock.Detach(ctx), 15*time.Second)
 	defer cancel()
 	if err := s.taskManager.DeleteTask(ctx, task); err != nil {
 		slog.Warn("could not remove the actor of a failed create", "atespace", task.GetMetadata().GetAtespace(), "task", task.GetMetadata().GetName(), "error", err)
