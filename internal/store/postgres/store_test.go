@@ -306,7 +306,8 @@ func (s *syncBuffer) losses() int {
 // A renewal that the database does not answer in time ends the holder's
 // context, so the holder cannot write after another one takes the lock.
 func TestLockCancelsHolderWhenRenewalStalls(t *testing.T) {
-	const ttl = 1200 * time.Millisecond
+	// The loss is at 5/6 of the TTL, so the check of the database lease has TTL/6.
+	const ttl = 3 * time.Second
 	for _, tc := range []struct {
 		name string
 		lock func(s *Store, ctx context.Context) (context.Context, func(), error)
