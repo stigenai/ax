@@ -89,8 +89,8 @@ type launcherFiles struct {
 // servers under runDir. It creates the output file's directory under wsPath.
 // The returned environment contains the session ID as SessionIDEnv.
 // If runDir is empty, it uses DefaultRunDir (/run/ax). If it cannot write
-// the files there, it uses one unique temporary directory.
-func writeLauncherFiles(runDir, wsPath string, task *v1alpha1.Task, ws *v1alpha1.Workspace) (launcherFiles, error) {
+// the files there, it uses a private temporary directory for the command UID.
+func writeLauncherFiles(runDir, wsPath string, task *v1alpha1.Task, ws *v1alpha1.Workspace, drop bool) (launcherFiles, error) {
 	spec := task.GetSpec()
 	config := []byte("{}")
 	if c := spec.GetConfig(); c != nil {
@@ -110,7 +110,7 @@ func writeLauncherFiles(runDir, wsPath string, task *v1alpha1.Task, ws *v1alpha1
 		{MCPConfigFileEnv, "mcp.json", mcp},
 	}
 
-	resolvedDir, err := writeRunFiles(runDir, DefaultRunDir, files)
+	resolvedDir, err := writeRunFiles(runDir, DefaultRunDir, files, drop)
 	if err != nil {
 		return launcherFiles{}, err
 	}
@@ -137,11 +137,11 @@ type runFile struct {
 	data      []byte
 }
 
-func writeRunFiles(runDir, defaultDir string, files []runFile) (string, error) {
+func writeRunFiles(runDir, defaultDir string, files []runFile, drop bool) (string, error) {
 	if runDir != "" {
-		return runDir, writeFilesIn(runDir, files)
+		return runDir, writeFilesIn(runDir, files, 0o755)
 	}
-	err := writeFilesIn(defaultDir, files)
+	err := writeFilesIn(defaultDir, files, 0o755)
 	if err == nil {
 		return defaultDir, nil
 	}
@@ -150,14 +150,22 @@ func writeRunFiles(runDir, defaultDir string, files []runFile) (string, error) {
 		return "", fmt.Errorf("creating temp run dir: %w", tmpErr)
 	}
 	slog.Warn("cannot write the default run directory; using a temporary one", "path", defaultDir, "fallback", fallback, "error", err)
-	return fallback, writeFilesIn(fallback, files)
+	if err := writeFilesIn(fallback, files, 0o700); err != nil {
+		return fallback, err
+	}
+	if drop {
+		if err := os.Chown(fallback, unprivilegedUID, unprivilegedGID); err != nil {
+			return fallback, fmt.Errorf("setting owner of %s: %w", fallback, err)
+		}
+	}
+	return fallback, nil
 }
 
-func writeFilesIn(dir string, files []runFile) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+func writeFilesIn(dir string, files []runFile, mode os.FileMode) error {
+	if err := os.MkdirAll(dir, mode); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
 	}
-	_ = os.Chmod(dir, 0o755)
+	_ = os.Chmod(dir, mode)
 	for _, f := range files {
 		p := filepath.Join(dir, f.name)
 		if err := os.WriteFile(p, f.data, 0o644); err != nil {
