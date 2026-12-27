@@ -82,6 +82,14 @@ jobs:
           set -o pipefail
           go test -count=1 -v ./... | tee /tmp/ax-deploy-ci-test.log
 
+      - name: Verify fallback file access across UIDs
+        run: |
+          set -euo pipefail
+          test_dir=$(mktemp -d)
+          go test -c -o "$test_dir/runner.test" ./runner
+          sudo -n "$test_dir/runner.test" -test.count=1 -test.v -test.run '^TestWriteRunFilesFallbackAccess$' | tee "$test_dir/result.log"
+          grep -Eq '^--- PASS: TestWriteRunFilesFallbackAccess \(' "$test_dir/result.log"
+
       - name: Verify Postgres-gated store tests ran, none skipped
         run: |
           set -o pipefail

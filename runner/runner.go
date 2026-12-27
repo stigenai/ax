@@ -257,7 +257,7 @@ func runTask(ctx context.Context, cfg Config, metaServer *metadata.Server, task 
 
 	cmdArgs := task.GetSpec().GetCommands()
 	launched := len(cmdArgs) == 0
-	files, err := writeLauncherFiles(cfg.RunDir, wsPath, task, ws)
+	files, err := writeLauncherFiles(cfg.RunDir, wsPath, task, ws, drop)
 	switch {
 	case err != nil && launched && task.GetSpec().GetGoal().GetText() != "":
 		// The launcher would have nothing to read.
