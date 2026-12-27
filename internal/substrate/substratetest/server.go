@@ -33,6 +33,8 @@ import (
 // Errors makes calls to a Server fail. Each non-nil field is returned by the
 // matching call.
 type Errors struct {
+	ListActors         error
+	GetActor           error
 	CreateAtespace     error
 	CreateTemplate     error
 	CreateActor        error
@@ -413,6 +415,9 @@ func (s *Server) CreateActorEgressPolicy(_ context.Context, req *ateapipb.Create
 func (s *Server) GetActor(_ context.Context, req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.errs.GetActor != nil {
+		return nil, s.errs.GetActor
+	}
 	actor, err := s.lookupActor(req.GetActor())
 	if err != nil {
 		return nil, err
@@ -423,6 +428,9 @@ func (s *Server) GetActor(_ context.Context, req *ateapipb.GetActorRequest) (*at
 func (s *Server) ListActors(_ context.Context, req *ateapipb.ListActorsRequest) (*ateapipb.ListActorsResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.errs.ListActors != nil {
+		return nil, s.errs.ListActors
+	}
 	resp := &ateapipb.ListActorsResponse{}
 	for _, actor := range s.actors {
 		if req.GetAtespace() == "" || actor.GetMetadata().GetAtespace() == req.GetAtespace() {

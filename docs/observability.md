@@ -113,6 +113,38 @@ boundaries on each side of 15 seconds.
 histograms, `rpc.server.duration` and `rpc.client.duration`, in milliseconds.
 These buckets do not apply to them, so their buckets stop at 10 seconds.
 
+### Actors without stored tasks
+
+`ax-server` checks all atespaces at startup and every 5 minutes. It reports
+`ax.actors.without_task` as `ax_actors_without_task` on `/metrics`. The check
+counts actors at least 15 minutes old with an AX template in the same atespace.
+An absent creation time qualifies. The check skips workspace setup actors.
+It cannot identify actors that use arbitrary `spec.profile.ateTemplate` names.
+If there are multiple replicas, use `max()` across their series.
+
+An absent series means a check has yet to succeed or the last check failed.
+The check reads Substrate outside the AX RPC path. These requests start their
+own traces and contribute to `rpc.client.call.duration`.
+
+- `actor has no stored task` gives the atespace, actor name, UID, state and creation time.
+- `orphan actor check finished` gives the total actor count and orphan count.
+- `orphan actor check failed` gives the error.
+- `orphan actor gauge registration failed` gives the metric registration error.
+
+The check only reads. Manual cleanup destroys the actor's `/workspace`.
+Use these steps only if two consecutive checks report the same actor UID.
+
+1. Read `state` in the warning. If it is `ACTOR_STATE_DELETING`, stop.
+   Repair the incomplete delete in Substrate first.
+2. Run `ax get task <name> -a <atespace>`. If a task exists, stop.
+3. Run `ax apply -f <file>` with a minimal `Task` manifest and
+   `apiVersion: ax.io/v1alpha1`. Set `metadata.name` and `metadata.atespace`
+   to the values in the warning. Set `spec.profile.image` to a digest-pinned image.
+   AX takes the actor under the task lock. Continue only if the output says
+   `created`. A failed create can also delete the orphan.
+4. Run `ax delete task <name> -a <atespace>`. Without `-a`, AX uses the
+   `default` atespace and can delete a different task.
+
 ## Traces
 
 ax-server records a server span for each AX RPC that it serves. It records a
