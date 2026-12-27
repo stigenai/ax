@@ -635,3 +635,21 @@ Entries are in stack order, the same order as the commits.
 **Reason:** `factory worker serve` and `factory manager host` start as root, give files to the user `worker` (UID 1001) and then change to that user.
 
 **Removal condition:** Remove the carry when the Fabriek images work with a start as UID 1000.
+
+## Count of actors that have no stored task
+
+**Bead:** `ax-vrrue3` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:**
+
+- `cmd/ax-server/main.go`
+- `docs/observability.md`
+- `internal/substrate/substratetest/server.go`
+
+**New files:** `internal/server/orphans.go`.
+
+**Tests:** `internal/server/orphans_test.go`.
+
+**Reason:** A failed create can leave an actor with no task row. The count and log show these actors.
+
+**Removal condition:** Remove the carry when upstream reports these actors or saves the task before it creates the actor.
