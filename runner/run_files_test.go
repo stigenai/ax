@@ -110,8 +110,12 @@ func TestWriteRunFiles(t *testing.T) {
 					t.Errorf("%s mode = %v (%v), want 0644", file.name, info, err)
 				}
 			}
-			if info, err := os.Stat(got); err != nil || info.Mode().Perm() != 0o755 {
-				t.Errorf("dir mode = %v (%v), want 0755", info, err)
+			wantMode := os.FileMode(0o755)
+			if tc.wantFallback {
+				wantMode = 0o700
+			}
+			if info, err := os.Stat(got); err != nil || info.Mode().Perm() != wantMode {
+				t.Errorf("dir mode = %v (%v), want %04o", info, err, wantMode)
 			}
 		})
 	}
