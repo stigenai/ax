@@ -15,8 +15,10 @@
 package runner
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,7 +39,7 @@ func TestWriteRunFiles(t *testing.T) {
 		{name: "missing default"},
 		{name: "stale default", setup: func(t *testing.T, dir string) {
 			for _, file := range files {
-				seedRunFile(t, filepath.Join(dir, file.name), 0o644)
+				seedRunFile(t, filepath.Join(dir, file.name), 0o600)
 			}
 		}},
 		{name: "default is a file", setup: func(t *testing.T, dir string) {
@@ -99,9 +101,13 @@ func TestWriteRunFiles(t *testing.T) {
 				t.Fatalf("dir = %q, want %q", got, want)
 			}
 			for _, file := range files {
-				data, err := os.ReadFile(filepath.Join(got, file.name))
+				path := filepath.Join(got, file.name)
+				data, err := os.ReadFile(path)
 				if err != nil || string(data) != string(file.data) {
 					t.Errorf("%s = %q (%v), want %q", file.name, data, err, file.data)
+				}
+				if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+					t.Errorf("%s mode = %v (%v), want 0644", file.name, info, err)
 				}
 			}
 			if info, err := os.Stat(got); err != nil || info.Mode().Perm() != 0o755 {
@@ -109,6 +115,31 @@ func TestWriteRunFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWriteRunFilesFallbackErrors(t *testing.T) {
+	t.Run("cannot create fallback", func(t *testing.T) {
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+		defaultDir := filepath.Join(t.TempDir(), "run")
+		seedRunFile(t, defaultDir, 0o644)
+
+		_, err := writeRunFiles("", defaultDir, nil)
+		if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "creating temp run dir") {
+			t.Fatalf("writeRunFiles error = %v, want missing temp directory error", err)
+		}
+	})
+
+	t.Run("cannot write fallback file", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		files := []runFile{{name: filepath.Join("missing", "goal.md")}}
+
+		fallback, err := writeRunFiles("", filepath.Join(t.TempDir(), "run"), files)
+		var pathErr *os.PathError
+		if fallback == "" || !errors.Is(err, os.ErrNotExist) ||
+			!errors.As(err, &pathErr) || pathErr.Path != filepath.Join(fallback, files[0].name) {
+			t.Fatalf("writeRunFiles = (%q, %v), want missing file error in fallback directory", fallback, err)
+		}
+	})
 }
 
 func seedRunFile(t *testing.T, path string, mode os.FileMode) {
