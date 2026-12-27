@@ -54,6 +54,8 @@ type MemoryStore struct {
 	models           map[string]*v1alpha1.Model
 	workspaces       map[string]*v1alpha1.Workspace
 	gateways         map[string]*v1alpha1.Gateway
+	// snapshots holds the active claims, by task key.
+	snapshots map[string]store.SnapshotReservation
 }
 
 var _ store.Store = (*MemoryStore)(nil)
@@ -67,6 +69,7 @@ func NewStore() *MemoryStore {
 		models:           make(map[string]*v1alpha1.Model),
 		workspaces:       make(map[string]*v1alpha1.Workspace),
 		gateways:         make(map[string]*v1alpha1.Gateway),
+		snapshots:        make(map[string]store.SnapshotReservation),
 	}
 }
 
@@ -130,13 +133,16 @@ func (s *MemoryStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
 	cp := clone(task)
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, held := s.snapshots[key]; held {
+		return store.ErrTaskConflict
+	}
 	if old, ok := s.tasks[key]; ok {
 		s.unindexTaskLocked(old)
 	}
 	s.tasks[key] = cp
 	s.indexTaskLocked(cp)
-	s.mu.Unlock()
-
 	return nil
 }
 
@@ -171,6 +177,9 @@ func (s *MemoryStore) UpdateTaskStatus(ctx context.Context, atespace, name strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if _, held := s.snapshots[key]; held {
+		return store.ErrTaskConflict
+	}
 	t, ok := s.tasks[key]
 	if !ok {
 		return store.ErrNotFound
@@ -183,6 +192,9 @@ func (s *MemoryStore) DeleteTask(ctx context.Context, atespace, name string) err
 	key := taskKey(atespace, name)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, held := s.snapshots[key]; held {
+		return store.ErrTaskConflict
+	}
 	if old, ok := s.tasks[key]; ok {
 		s.unindexTaskLocked(old)
 		delete(s.tasks, key)
