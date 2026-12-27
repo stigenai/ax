@@ -43,6 +43,9 @@ func TestWriteRunFiles(t *testing.T) {
 			for _, file := range files {
 				seedRunFile(t, filepath.Join(dir, file.name), 0o600)
 			}
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		{name: "default is a file", setup: func(t *testing.T, dir string) {
 			seedRunFile(t, dir, 0o644)
