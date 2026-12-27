@@ -86,11 +86,10 @@ type launcherFiles struct {
 }
 
 // writeLauncherFiles writes the task's goal, config and the Workspace's MCP
-// servers under runDir, and makes the directory of the output file under
-// wsPath. The session ID goes into the returned environment as SessionIDEnv. When runDir is empty, DefaultRunDir (/run/ax) is
-// used, falling back to a unique temporary directory under os.TempDir() if
-// DefaultRunDir is not writable (for example when a container image runs as a
-// non-root USER).
+// servers under runDir. It creates the output file's directory under wsPath.
+// The returned environment contains the session ID as SessionIDEnv.
+// If runDir is empty, it uses DefaultRunDir (/run/ax). If it cannot write
+// the files there, it uses one unique temporary directory.
 func writeLauncherFiles(runDir, wsPath string, task *v1alpha1.Task, ws *v1alpha1.Workspace) (launcherFiles, error) {
 	spec := task.GetSpec()
 	config := []byte("{}")
@@ -105,29 +104,20 @@ func writeLauncherFiles(runDir, wsPath string, task *v1alpha1.Task, ws *v1alpha1
 	if err != nil {
 		return launcherFiles{}, fmt.Errorf("encoding workspace MCP servers: %w", err)
 	}
-	files := []struct {
-		env, name string
-		data      []byte
-	}{
+	files := []runFile{
 		{GoalFileEnv, "goal.md", []byte(spec.GetGoal().GetText())},
 		{ConfigFileEnv, "config.json", config},
 		{MCPConfigFileEnv, "mcp.json", mcp},
 	}
 
-	resolvedDir, err := ensureRunDir(runDir)
+	resolvedDir, err := writeRunFiles(runDir, DefaultRunDir, files)
 	if err != nil {
 		return launcherFiles{}, err
 	}
-	_ = os.Chmod(resolvedDir, 0o755)
 	var out launcherFiles
 	h := sha256.New()
 	for _, f := range files {
-		p := filepath.Join(resolvedDir, f.name)
-		if err := os.WriteFile(p, f.data, 0o644); err != nil {
-			return launcherFiles{}, fmt.Errorf("writing %s: %w", p, err)
-		}
-		_ = os.Chmod(p, 0o644)
-		out.env = append(out.env, f.env+"="+p)
+		out.env = append(out.env, f.env+"="+filepath.Join(resolvedDir, f.name))
 		_, _ = fmt.Fprintf(h, "%s=%d:%s;", f.name, len(f.data), f.data)
 	}
 	sessionID := spec.GetSessionId()
@@ -142,25 +132,40 @@ func writeLauncherFiles(runDir, wsPath string, task *v1alpha1.Task, ws *v1alpha1
 	return out, nil
 }
 
-// ensureRunDir creates runDir when set, or DefaultRunDir (/run/ax) when runDir
-// is empty, falling back to a unique temporary directory under os.TempDir() if
-// DefaultRunDir cannot be created (for example when the container runs as a
-// non-root USER).
-func ensureRunDir(runDir string) (string, error) {
+type runFile struct {
+	env, name string
+	data      []byte
+}
+
+func writeRunFiles(runDir, defaultDir string, files []runFile) (string, error) {
 	if runDir != "" {
-		if err := os.MkdirAll(runDir, 0o755); err != nil {
-			return "", fmt.Errorf("creating %s: %w", runDir, err)
+		return runDir, writeFilesIn(runDir, files)
+	}
+	err := writeFilesIn(defaultDir, files)
+	if err == nil {
+		return defaultDir, nil
+	}
+	fallback, tmpErr := os.MkdirTemp("", "ax-run-*")
+	if tmpErr != nil {
+		return "", fmt.Errorf("creating temp run dir: %w", tmpErr)
+	}
+	slog.Warn("cannot write the default run directory; using a temporary one", "path", defaultDir, "fallback", fallback, "error", err)
+	return fallback, writeFilesIn(fallback, files)
+}
+
+func writeFilesIn(dir string, files []runFile) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	_ = os.Chmod(dir, 0o755)
+	for _, f := range files {
+		p := filepath.Join(dir, f.name)
+		if err := os.WriteFile(p, f.data, 0o644); err != nil {
+			return fmt.Errorf("writing %s: %w", p, err)
 		}
-		return runDir, nil
+		_ = os.Chmod(p, 0o644)
 	}
-	if err := os.MkdirAll(DefaultRunDir, 0o755); err == nil {
-		return DefaultRunDir, nil
-	}
-	fallback, err := os.MkdirTemp("", "ax-run-*")
-	if err != nil {
-		return "", fmt.Errorf("creating temp run dir: %w", err)
-	}
-	return fallback, nil
+	return nil
 }
 
 // outputPath is where the launcher writes the agent's answer for a workspace.

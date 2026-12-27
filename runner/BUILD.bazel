@@ -24,6 +24,7 @@ go_test(
     name = "runner_test",
     srcs = [
         "launcher_test.go",
+        "run_files_test.go",
         "runner_test.go",
         "spec_test.go",
     ],
