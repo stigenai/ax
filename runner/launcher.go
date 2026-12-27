@@ -137,6 +137,8 @@ type runFile struct {
 	data      []byte
 }
 
+var chownRunDir = os.Chown
+
 func writeRunFiles(runDir, defaultDir string, files []runFile, drop bool) (string, error) {
 	if runDir != "" {
 		return runDir, writeFilesIn(runDir, files, 0o755)
@@ -154,7 +156,7 @@ func writeRunFiles(runDir, defaultDir string, files []runFile, drop bool) (strin
 		return fallback, err
 	}
 	if drop {
-		if err := os.Chown(fallback, unprivilegedUID, unprivilegedGID); err != nil {
+		if err := chownRunDir(fallback, unprivilegedUID, unprivilegedGID); err != nil {
 			return fallback, fmt.Errorf("setting owner of %s: %w", fallback, err)
 		}
 	}

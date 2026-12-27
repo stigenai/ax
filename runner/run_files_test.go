@@ -62,6 +62,7 @@ func TestWriteRunFiles(t *testing.T) {
 			seedRunFile(t, filepath.Join(dir, "config.json"), 0o444)
 		}, wantFallback: true},
 		{name: "second file is a directory", setup: blockConfigFile, wantFallback: true},
+		{name: "explicit dir", explicit: true},
 		{name: "explicit dir does not fall back", explicit: true, setup: blockConfigFile, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,13 +149,24 @@ func TestWriteRunFilesFallbackErrors(t *testing.T) {
 	})
 
 	t.Run("cannot set fallback owner", func(t *testing.T) {
-		if os.Geteuid() == 0 || os.Geteuid() == unprivilegedUID {
-			t.Skip("this check requires a different non-root UID")
-		}
 		t.Setenv("TMPDIR", t.TempDir())
 		defaultDir := filepath.Join(t.TempDir(), "run")
 		seedRunFile(t, defaultDir, 0o644)
+
+		original := chownRunDir
+		t.Cleanup(func() { chownRunDir = original })
+		var ownerPath string
+		chownRunDir = func(path string, uid, gid int) error {
+			ownerPath = path
+			if uid != unprivilegedUID || gid != unprivilegedGID {
+				t.Errorf("fallback owner = %d:%d, want %d:%d", uid, gid, unprivilegedUID, unprivilegedGID)
+			}
+			return os.ErrPermission
+		}
 		fallback, err := writeRunFiles("", defaultDir, nil, true)
+		if ownerPath != fallback {
+			t.Errorf("owner path = %q, want %q", ownerPath, fallback)
+		}
 		if fallback == "" || !errors.Is(err, os.ErrPermission) ||
 			!strings.Contains(err.Error(), "setting owner of") {
 			t.Fatalf("writeRunFiles = (%q, %v), want fallback owner error", fallback, err)
