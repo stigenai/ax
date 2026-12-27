@@ -197,7 +197,7 @@ cat "$AX_GOAL_FILE" > "$AX_OUTPUT_FILE"
 	}
 }
 
-// When Config.RunDir is empty and DefaultRunDir (/run/ax) cannot be created by
+// When Config.RunDir is empty and DefaultRunDir (/run/ax) cannot be written by
 // a non-root user, the runner falls back to a unique temporary directory under
 // os.TempDir() instead of a predictable shared path.
 func TestRun_FallsBackWhenDefaultRunDirUnwritable(t *testing.T) {
@@ -222,14 +222,14 @@ func TestRun_FallsBackWhenDefaultRunDirUnwritable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found bool
+	var count int
 	for _, e := range entries {
 		if e.IsDir() && strings.HasPrefix(e.Name(), "ax-run-") && e.Name() != "ax-run" {
-			found = true
+			count++
 		}
 	}
-	if !found {
-		t.Errorf("expected a unique ax-run-* directory under %s, got %v", tmpBase, entries)
+	if count != 1 {
+		t.Errorf("expected one ax-run-* directory under %s, got %d", tmpBase, count)
 	}
 }
 
