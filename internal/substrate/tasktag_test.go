@@ -394,12 +394,22 @@ func TestTaskTagFailure(t *testing.T) {
 		}
 
 		t.Run(op.name+"/canceled before the call", func(t *testing.T) {
-			backend, _, adapter := newTagBackend(t, healthy)
+			backend, client, _ := newTagBackend(t, healthy)
+			var dispatched int
+			counted, err := NewClientWithOptions(ClientOptions{Target: client.conn.Target(), Plaintext: true},
+				grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+					dispatched++
+					return invoke(ctx, method, req, reply, cc, opts...)
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = counted.Close() }()
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			result, err := op.call(ctx, adapter, goodArgs)
-			if result != nil || status.Code(err) != codes.Canceled || backend.calls() != "" {
-				t.Errorf("result = %v, code = %v, calls = %q", result, status.Code(err), backend.calls())
+			result, err := op.call(ctx, any(counted).(taskTagAdapter), goodArgs)
+			if result != nil || status.Code(err) != codes.Canceled || dispatched != 0 || backend.calls() != "" {
+				t.Errorf("result = %v, code = %v, dispatched = %d, calls = %q", result, status.Code(err), dispatched, backend.calls())
 			}
 		})
 
