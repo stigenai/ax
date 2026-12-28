@@ -17,11 +17,13 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/pkg/apis/v1alpha1"
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -574,16 +576,127 @@ func TestSnapshotReservationRestart(t *testing.T) {
 			assertBlocked(t)
 		})
 	}
+}
 
-	// A claim that fails in the database leaves no part of it.
-	setClaim(t, s, `NULL`)
-	bad := held
-	bad.TagName = "a\x00b" // jsonb rejects this after the row is locked.
-	if err := reserver(t, s).ReserveSnapshot(ctx, bad); !isValidationError(err) {
-		t.Errorf("Reserve with NUL = %v; want a database error", err)
+// inject runs a statement that breaks the database, and undo at test end.
+func inject(t *testing.T, s *Store, statement, undo string) {
+	t.Helper()
+	if _, err := s.pool.Exec(t.Context(), statement); err != nil {
+		t.Fatal(err)
 	}
-	assertNoClaim(t, s, "default", "task")
-	if err := s.UpdateTaskStatus(ctx, "default", "task", &v1alpha1.TaskStatus{}); err != nil {
-		t.Errorf("UpdateTaskStatus after a failed claim = %v", err)
+	t.Cleanup(func() {
+		if _, err := s.pool.Exec(context.Background(), undo); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// reservationCalls are all the calls that read a reservation from a task row.
+func reservationCalls(t *testing.T, s *Store) map[string]func(context.Context) error {
+	r := reserver(t, s)
+	return map[string]func(context.Context) error{
+		"reserve": func(ctx context.Context) error {
+			return r.ReserveSnapshot(ctx, claim("default", "task", "uid-1", "op-2"))
+		},
+		"get": func(ctx context.Context) error {
+			_, err := r.GetSnapshotReservation(ctx, "default", "task")
+			return err
+		},
+		"abort": func(ctx context.Context) error {
+			return r.AbortSnapshotReservation(ctx, "default", "task", "uid-1", "op-1")
+		},
+		"status": func(ctx context.Context) error {
+			return s.UpdateTaskStatus(ctx, "default", "task", &v1alpha1.TaskStatus{})
+		},
+		"removal": func(ctx context.Context) error { return s.DeleteTask(ctx, "default", "task") },
+	}
+}
+
+// assertCode checks that the caller gets the first database error.
+func assertCode(t *testing.T, call string, err error, code string) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != code {
+		t.Errorf("%s = %v; want SQLSTATE %s", call, err, code)
+	}
+}
+
+func TestSnapshotReadFailure(t *testing.T) {
+	s := openTest(t, Options{})
+	saveTasks(t, s, snapshotTask("default", "task", "uid-1"))
+	inject(t, s, `ALTER TABLE tasks RENAME COLUMN snapshot_reservation TO hidden`,
+		`ALTER TABLE tasks RENAME COLUMN hidden TO snapshot_reservation`)
+	before := listed(t, s)
+
+	for name, call := range reservationCalls(t, s) {
+		assertCode(t, name, call(t.Context()), "42703") // undefined_column
+		assertListed(t, s, before)
+	}
+}
+
+func TestSnapshotWriteFailure(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t, Options{})
+	saveTasks(t, s, snapshotTask("default", "task", "uid-1"))
+	before := listed(t, s)
+	if _, err := s.pool.Exec(ctx, `CREATE OR REPLACE FUNCTION snapshot_test_fail() RETURNS trigger
+		LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = 'AX001'; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	breakWrites := func(t *testing.T) {
+		inject(t, s, `CREATE TRIGGER snapshot_test_fail BEFORE UPDATE OR DELETE ON tasks
+			FOR EACH ROW EXECUTE FUNCTION snapshot_test_fail()`, `DROP TRIGGER snapshot_test_fail ON tasks`)
+	}
+
+	t.Run("free task", func(t *testing.T) {
+		breakWrites(t)
+		calls := reservationCalls(t, s)
+		for _, name := range []string{"reserve", "status", "removal"} {
+			assertCode(t, name, calls[name](t.Context()), "AX001")
+			assertListed(t, s, before)
+			assertNoClaim(t, s, "default", "task")
+		}
+	})
+
+	held := claim("default", "task", "uid-1", "op-1")
+	if err := reserver(t, s).ReserveSnapshot(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("reserved task", func(t *testing.T) {
+		breakWrites(t)
+		assertCode(t, "abort", reservationCalls(t, s)["abort"](t.Context()), "AX001")
+		assertClaim(t, s, held)
+	})
+}
+
+// TestSnapshotBadTaskData checks that a task that does not parse gets no claim
+// and no new data.
+func TestSnapshotBadTaskData(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t, Options{})
+	saveTasks(t, s, snapshotTask("default", "task", "uid-1"))
+
+	// protojson cannot encode invalid UTF-8.
+	before := listed(t, s)
+	err := s.UpdateTaskStatus(ctx, "default", "task", &v1alpha1.TaskStatus{Actor: "\xff"})
+	if err == nil || !strings.Contains(err.Error(), "marshaling task status") {
+		t.Errorf("UpdateTaskStatus = %v; want a marshal error", err)
+	}
+	assertListed(t, s, before)
+
+	const bad = `{"metadata": 5}`
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET data = $1`, bad); err != nil {
+		t.Fatal(err)
+	}
+	calls := reservationCalls(t, s)
+	for _, name := range []string{"reserve", "status"} {
+		if err := calls[name](ctx); err == nil || !strings.Contains(err.Error(), "unmarshaling task") {
+			t.Errorf("%s = %v; want an unmarshal error", name, err)
+		}
+		assertNoClaim(t, s, "default", "task")
+		var data string
+		if err := s.pool.QueryRow(ctx, `SELECT data::text FROM tasks`).Scan(&data); err != nil || data != bad {
+			t.Fatalf("data = %s, %v; want %s", data, err, bad)
+		}
 	}
 }

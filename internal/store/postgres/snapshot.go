@@ -58,10 +58,7 @@ func (s *Store) ReserveSnapshot(ctx context.Context, r store.SnapshotReservation
 		return errors.New("snapshot reservation: all identity fields are required, in UTF-8 without NUL")
 	}
 	r.Phase = store.SnapshotPhaseReserved
-	claim, err := json.Marshal(r)
-	if err != nil {
-		return fmt.Errorf("marshaling snapshot reservation: %w", err)
-	}
+	claim, _ := json.Marshal(r) // A struct of strings always marshals.
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		data, held, err := lockTask(ctx, tx, r.Atespace, r.TaskName)
 		if errors.Is(err, pgx.ErrNoRows) {
