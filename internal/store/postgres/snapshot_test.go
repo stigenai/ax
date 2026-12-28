@@ -535,11 +535,15 @@ func TestSnapshotReservationRestart(t *testing.T) {
 	assertBlocked(t)
 
 	for name, expr := range map[string]string{
-		"JSON null":    `'null'`,
-		"not a claim":  `'"junk"'`,
-		"empty object": `'{}'`,
-		"other task":   `jsonb_set(snapshot_reservation, '{TaskName}', '"other"')`,
-		"no phase":     `snapshot_reservation - 'Phase'`,
+		"JSON null":      `'null'`,
+		"not a claim":    `'"junk"'`,
+		"empty object":   `'{}'`,
+		"other task":     `jsonb_set(snapshot_reservation, '{TaskName}', '"other"')`,
+		"no phase":       `snapshot_reservation - 'Phase'`,
+		"no tag name":    `snapshot_reservation - 'TagName'`,
+		"wrong atespace": `jsonb_set(snapshot_reservation, '{Atespace}', '"other"')`,
+		// JSON keys match without case, so all fields stay set.
+		"wrong type": `jsonb_set(snapshot_reservation, '{tagname}', '5')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			setClaim(t, s, expr)
