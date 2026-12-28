@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/pkg/apis/v1alpha1"
@@ -40,14 +41,26 @@ func lockTask(ctx context.Context, tx pgx.Tx, atespace, name string) (data, clai
 	return data, claim, err
 }
 
-// decodeClaim rejects a claim that is not complete or that names another task.
-func decodeClaim(claim []byte, atespace, name string) (store.SnapshotReservation, error) {
+// decodeClaim rejects a claim that is not complete or that does not name the
+// task of data. It also rejects a claim with a key that is not a field name.
+func decodeClaim(data, claim []byte, atespace, name string) (store.SnapshotReservation, error) {
 	var r store.SnapshotReservation
-	if err := json.Unmarshal(claim, &r); err != nil {
+	var stored, exact map[string]string
+	if err := errors.Join(json.Unmarshal(claim, &r), json.Unmarshal(claim, &stored)); err != nil {
 		return store.SnapshotReservation{}, fmt.Errorf("decoding snapshot reservation: %w", err)
 	}
-	if r.Atespace != atespace || r.TaskName != name || r.Phase == "" || !r.Complete() {
+	// A decode into r ignores the case of keys, so one key can replace another.
+	again, _ := json.Marshal(r)       // A struct of strings always marshals,
+	_ = json.Unmarshal(again, &exact) // and decodes into a map.
+	if !maps.Equal(stored, exact) || r.Atespace != atespace || r.TaskName != name || r.Phase == "" || !r.Complete() {
 		return store.SnapshotReservation{}, errors.New("corrupt snapshot reservation")
+	}
+	var task v1alpha1.Task
+	if err := unmarshalOpts.Unmarshal(data, &task); err != nil {
+		return store.SnapshotReservation{}, fmt.Errorf("unmarshaling task: %w", err)
+	}
+	if task.GetMetadata().GetUid() != r.TaskUID {
+		return store.SnapshotReservation{}, errors.New("corrupt snapshot reservation: the task has a different UID")
 	}
 	return r, nil
 }
@@ -92,16 +105,16 @@ func (s *Store) GetSnapshotReservation(ctx context.Context, atespace, name strin
 	if !store.ValidIdentity(atespace, name) {
 		return store.SnapshotReservation{}, store.ErrNotFound
 	}
-	var claim []byte
-	err := s.pool.QueryRow(ctx, `SELECT snapshot_reservation FROM tasks WHERE atespace = $1 AND name = $2`,
-		atespace, name).Scan(&claim)
+	var data, claim []byte
+	err := s.pool.QueryRow(ctx, `SELECT data, snapshot_reservation FROM tasks WHERE atespace = $1 AND name = $2`,
+		atespace, name).Scan(&data, &claim)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && claim == nil) {
 		return store.SnapshotReservation{}, store.ErrNotFound
 	}
 	if err != nil {
 		return store.SnapshotReservation{}, fmt.Errorf("getting snapshot reservation: %w", err)
 	}
-	return decodeClaim(claim, atespace, name)
+	return decodeClaim(data, claim, atespace, name)
 }
 
 // AbortSnapshotReservation implements store.SnapshotReserver.
@@ -110,18 +123,17 @@ func (s *Store) AbortSnapshotReservation(ctx context.Context, atespace, name, ta
 		return errors.New("snapshot abort: atespace, task name, task UID and operation ID are required, in UTF-8 without NUL")
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		_, claim, err := lockTask(ctx, tx, atespace, name)
+		data, claim, err := lockTask(ctx, tx, atespace, name)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && claim == nil) {
 			return store.ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("getting task: %w", err)
 		}
-		r, err := decodeClaim(claim, atespace, name)
+		r, err := decodeClaim(data, claim, atespace, name)
 		if err != nil {
 			return err
 		}
-		// Task writes fail while a claim exists, so r.TaskUID is the current UID.
 		if r.TaskUID != taskUID || r.OperationID != operationID || r.Phase != store.SnapshotPhaseReserved {
 			return store.ErrTaskConflict
 		}

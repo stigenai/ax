@@ -97,7 +97,15 @@ func assertClaim(t *testing.T, s *Store, want store.SnapshotReservation) {
 }
 
 func isValidationError(err error) bool {
-	return err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrTaskConflict)
+	if err == nil {
+		return false
+	}
+	for _, prefix := range []string{"snapshot reservation: ", "snapshot abort: ", "corrupt snapshot reservation", "decoding snapshot reservation: "} {
+		if strings.HasPrefix(err.Error(), prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // listed returns all that a task write can change, in list order.
@@ -401,6 +409,16 @@ func setClaim(t *testing.T, s *Store, expr string) {
 	}
 }
 
+func rawClaim(t *testing.T, s *Store) string {
+	t.Helper()
+	var claim string
+	if err := s.pool.QueryRow(t.Context(),
+		`SELECT coalesce(snapshot_reservation::text, '') FROM tasks WHERE atespace = 'default' AND name = 'task'`).Scan(&claim); err != nil {
+		t.Fatal(err)
+	}
+	return claim
+}
+
 // together runs both functions from one start signal and returns their errors.
 func together(a, b func() error) (error, error) {
 	start := make(chan struct{})
@@ -554,7 +572,13 @@ func TestSnapshotReservationRestart(t *testing.T) {
 		"no tag name":    `snapshot_reservation - 'TagName'`,
 		"wrong atespace": `jsonb_set(snapshot_reservation, '{Atespace}', '"other"')`,
 		// JSON keys match without case, so all fields stay set.
-		"wrong type": `jsonb_set(snapshot_reservation, '{tagname}', '5')`,
+		"wrong type":     `jsonb_set(snapshot_reservation, '{tagname}', '5')`,
+		"other task UID": `jsonb_set(snapshot_reservation, '{TaskUID}', '"uid-old"')`,
+		// The last of two keys that differ in case wins a decode into a struct.
+		"second phase":    `snapshot_reservation || '{"phase": "released"}'`,
+		"second task UID": `snapshot_reservation || '{"taskuid": "uid-old"}'`,
+		"lower case only": `snapshot_reservation - 'OperationID' || '{"operationid": "op-1"}'`,
+		"unknown key":     `snapshot_reservation || '{"Extra": "x"}'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			setClaim(t, s, expr)
@@ -570,8 +594,15 @@ func TestSnapshotReservationRestart(t *testing.T) {
 			if err := reserver(t, s).ReserveSnapshot(ctx, held); !errors.Is(err, store.ErrTaskConflict) {
 				t.Errorf("Reserve = %v; want ErrTaskConflict", err)
 			}
-			if err := reserver(t, s).AbortSnapshotReservation(ctx, "default", "task", "uid-1", "op-1"); !isValidationError(err) {
-				t.Errorf("Abort = %v; want a corrupt claim error", err)
+			raw := rawClaim(t, s)
+			// uid-old is the UID that some of these claims name.
+			for _, uid := range []string{"uid-1", "uid-old"} {
+				if err := reserver(t, s).AbortSnapshotReservation(ctx, "default", "task", uid, "op-1"); !isValidationError(err) {
+					t.Errorf("Abort with %s = %v; want a corrupt claim error", uid, err)
+				}
+			}
+			if got := rawClaim(t, s); got != raw {
+				t.Errorf("claim = %s; want %s", got, raw)
 			}
 			assertBlocked(t)
 		})
@@ -670,7 +701,7 @@ func TestSnapshotWriteFailure(t *testing.T) {
 }
 
 // TestSnapshotBadTaskData checks that a task that does not parse gets no claim
-// and no new data.
+// and no new data, and keeps a claim that it has.
 func TestSnapshotBadTaskData(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t, Options{})
@@ -697,6 +728,19 @@ func TestSnapshotBadTaskData(t *testing.T) {
 		var data string
 		if err := s.pool.QueryRow(ctx, `SELECT data::text FROM tasks`).Scan(&data); err != nil || data != bad {
 			t.Fatalf("data = %s, %v; want %s", data, err, bad)
+		}
+	}
+
+	// The store cannot check the task UID of the claim, so the claim stays.
+	const held = `{"Atespace": "default", "TaskName": "task", "TaskUID": "uid-1", "OperationID": "op-1", "TagName": "tag", "ActorUID": "actor-1", "TemplateAtespace": "default", "TemplateName": "template", "TemplateUID": "template-1", "Phase": "reserved"}`
+	setClaim(t, s, "'"+held+"'")
+	raw := rawClaim(t, s)
+	for _, name := range []string{"get", "abort"} {
+		if err := calls[name](ctx); err == nil || !strings.Contains(err.Error(), "unmarshaling task") {
+			t.Errorf("%s = %v; want an unmarshal error", name, err)
+		}
+		if got := rawClaim(t, s); got != raw {
+			t.Errorf("claim = %s; want %s", got, raw)
 		}
 	}
 }
