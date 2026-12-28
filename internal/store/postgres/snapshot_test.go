@@ -579,6 +579,8 @@ func TestSnapshotReservationRestart(t *testing.T) {
 		"second task UID": `snapshot_reservation || '{"taskuid": "uid-old"}'`,
 		"lower case only": `snapshot_reservation - 'OperationID' || '{"operationid": "op-1"}'`,
 		"unknown key":     `snapshot_reservation || '{"Extra": "x"}'`,
+		"empty phase":     `jsonb_set(snapshot_reservation, '{Phase}', '""')`,
+		"empty tag name":  `jsonb_set(snapshot_reservation, '{TagName}', '""')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			setClaim(t, s, expr)
@@ -593,6 +595,11 @@ func TestSnapshotReservationRestart(t *testing.T) {
 			}
 			if err := reserver(t, s).ReserveSnapshot(ctx, held); !errors.Is(err, store.ErrTaskConflict) {
 				t.Errorf("Reserve = %v; want ErrTaskConflict", err)
+			}
+			if name == "wrong type" {
+				if _, err := reserver(t, s).GetSnapshotReservation(ctx, "default", "task"); err == nil || !strings.HasPrefix(err.Error(), "decoding ") {
+					t.Errorf("Get = %v; want a decode error", err)
+				}
 			}
 			raw := rawClaim(t, s)
 			// uid-old is the UID that some of these claims name.
