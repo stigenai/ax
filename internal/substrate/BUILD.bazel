@@ -13,12 +13,12 @@ go_library(
         "//pkg/apis/v1alpha1",
         "@com_github_cenkalti_backoff_v5//:backoff",
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
+        "@io_k8s_apimachinery//pkg/api/validate/content",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials",
         "@org_golang_google_grpc//credentials/insecure",
         "@org_golang_google_grpc//status",
-        "@io_k8s_apimachinery//pkg/api/validate/content",
     ],
 )
 

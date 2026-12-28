@@ -687,7 +687,7 @@ Entries are in stack order, the same order as the commits.
 
 **Tests:** `internal/substrate/tasktag_test.go`.
 
-**Notes:** `SuspendTaskForTag`, `CreateTaskTag` and `GetTaskTag` each send one RPC. `ListTaskTags` sends one RPC for each page. No method retries. They reject workspace setup actors and the `ws-<16 hex>-` tag prefix before any RPC. Errors carry a fixed message. No production code calls them.
+**Notes:** `SuspendTaskForTag`, `CreateTaskTag` and `GetTaskTag` each send one RPC. `ListTaskTags` sends one RPC for each page. No method retries. A workspace setup actor name or a `ws-<16 hex>-` tag name causes an error before any RPC. Errors carry a fixed message. No production code calls them.
 
 **Reason:** The workspace tag paths retry and delete tags. A task tag must not use those paths.
 
