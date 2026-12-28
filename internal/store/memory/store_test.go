@@ -481,12 +481,12 @@ func TestSnapshotWriteConflict(t *testing.T) {
 				}
 				assertTaskState(t, s, before)
 				assertClaim(t, r, held)
+				got, err := s.GetTask(t.Context(), atespace, "task")
+				if err != nil || !proto.Equal(got, withDefaults(snapshotTask("default", "task", "uid-1", "a"))) {
+					t.Errorf("GetTask = %v, %v; want the saved task only", got, err)
+				}
 			})
 		}
-	}
-	got, err := s.GetTask(ctx, "", "task")
-	if err != nil || !proto.Equal(got, withDefaults(snapshotTask("default", "task", "uid-1", "a"))) {
-		t.Errorf("GetTask = %v, %v; want the saved task only", got, err)
 	}
 
 	// Other keys stay free: another name, and the same name in another atespace.
@@ -597,6 +597,77 @@ func TestSnapshotReservationRelease(t *testing.T) {
 		assertClaim(t, r, next)
 		if err := s.DeleteTask(ctx, "default", "task"); !errors.Is(err, store.ErrTaskConflict) {
 			t.Errorf("DeleteTask after stale abort = %v; want ErrTaskConflict", err)
+		}
+	}
+}
+
+// TestOpaqueKeys uses two pairs that are equal as atespace:name strings.
+func TestOpaqueKeys(t *testing.T) {
+	ctx := t.Context()
+	s, r := snapshotStore(t)
+	left := snapshotTask("a:b", "c", "uid-l", "a")
+	right := snapshotTask("a", "b:c", "uid-r", "a")
+	saveTasks(t, s, left, right)
+	held := claim("a:b", "c", "uid-l", "op-l")
+	if err := r.ReserveSnapshot(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.GetTask(ctx, "a:b", "c")
+	if err != nil || got.GetMetadata().GetUid() != "uid-l" {
+		t.Errorf("GetTask(a:b, c) = %v, %v; want uid-l", got, err)
+	}
+	assertNoClaim(t, r, "a", "b:c")
+	if err := r.AbortSnapshotReservation(ctx, "a", "b:c", "uid-l", "op-l"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("abort through the other pair = %v; want ErrNotFound", err)
+	}
+	assertClaim(t, r, held)
+
+	if err := s.SaveTask(ctx, snapshotTask("a", "b:c", "uid-r", "b")); err != nil {
+		t.Errorf("SaveTask(a, b:c) = %v", err)
+	}
+	if err := s.UpdateTaskStatus(ctx, "a", "b:c", &v1alpha1.TaskStatus{}); err != nil {
+		t.Errorf("UpdateTaskStatus(a, b:c) = %v", err)
+	}
+	other := claim("a", "b:c", "uid-r", "op-r")
+	if err := r.ReserveSnapshot(ctx, other); err != nil {
+		t.Errorf("ReserveSnapshot(a, b:c) = %v", err)
+	}
+	assertClaim(t, r, other)
+	assertClaim(t, r, held)
+	if err := r.AbortSnapshotReservation(ctx, "a", "b:c", "uid-r", "op-r"); err != nil {
+		t.Errorf("abort(a, b:c) = %v", err)
+	}
+	if err := s.DeleteTask(ctx, "a", "b:c"); err != nil {
+		t.Errorf("DeleteTask(a, b:c) = %v", err)
+	}
+	if _, err := s.GetTask(ctx, "a:b", "c"); err != nil {
+		t.Errorf("GetTask(a:b, c) after the other delete = %v", err)
+	}
+	assertClaim(t, r, held)
+}
+
+// TestListOrderByKey holds the list order: atespace:name, then atespace.
+func TestListOrderByKey(t *testing.T) {
+	s, _ := snapshotStore(t)
+	saveTasks(t, s,
+		snapshotTask("a:b", "c", "4", "a"),
+		snapshotTask("a", "b:c", "3", "a"),
+		snapshotTask("a", "a", "2", "a"),
+		snapshotTask("a-b", "z", "1", "a"),
+	)
+	// Map order is random, so one read cannot prove a stable tie.
+	for range 50 {
+		tasks, err := s.ListTasks(t.Context(), "", 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, task := range tasks {
+			got = append(got, task.GetMetadata().GetUid())
+		}
+		if want := []string{"1", "2", "3", "4"}; !slices.Equal(got, want) {
+			t.Fatalf("list order = %v; want %v", got, want)
 		}
 	}
 }

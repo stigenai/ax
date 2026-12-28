@@ -17,7 +17,6 @@ package memory
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sort"
 	"sync"
@@ -36,8 +35,9 @@ func clone[T proto.Message](m T) T {
 	return proto.Clone(m).(T)
 }
 
-// bindingKey identifies a bound Workspace or Gateway within an atespace.
-type bindingKey struct {
+// resourceKey identifies a resource, or a bound Workspace or Gateway, within an
+// atespace. A struct keeps names that contain ":" distinct.
+type resourceKey struct {
 	atespace string
 	name     string
 }
@@ -48,14 +48,14 @@ type nameSet map[string]struct{}
 // MemoryStore is an in-memory implementation of store.Store for testing and single-node setups.
 type MemoryStore struct {
 	mu               sync.RWMutex
-	tasks            map[string]*v1alpha1.Task
-	tasksByWorkspace map[bindingKey]nameSet
-	tasksByGateway   map[bindingKey]nameSet
-	models           map[string]*v1alpha1.Model
-	workspaces       map[string]*v1alpha1.Workspace
-	gateways         map[string]*v1alpha1.Gateway
+	tasks            map[resourceKey]*v1alpha1.Task
+	tasksByWorkspace map[resourceKey]nameSet
+	tasksByGateway   map[resourceKey]nameSet
+	models           map[resourceKey]*v1alpha1.Model
+	workspaces       map[resourceKey]*v1alpha1.Workspace
+	gateways         map[resourceKey]*v1alpha1.Gateway
 	// snapshots holds the active claims, by task key.
-	snapshots map[string]store.SnapshotReservation
+	snapshots map[resourceKey]store.SnapshotReservation
 }
 
 var _ store.Store = (*MemoryStore)(nil)
@@ -63,13 +63,13 @@ var _ store.Store = (*MemoryStore)(nil)
 // NewStore creates a new in-memory Store.
 func NewStore() *MemoryStore {
 	return &MemoryStore{
-		tasks:            make(map[string]*v1alpha1.Task),
-		tasksByWorkspace: make(map[bindingKey]nameSet),
-		tasksByGateway:   make(map[bindingKey]nameSet),
-		models:           make(map[string]*v1alpha1.Model),
-		workspaces:       make(map[string]*v1alpha1.Workspace),
-		gateways:         make(map[string]*v1alpha1.Gateway),
-		snapshots:        make(map[string]store.SnapshotReservation),
+		tasks:            make(map[resourceKey]*v1alpha1.Task),
+		tasksByWorkspace: make(map[resourceKey]nameSet),
+		tasksByGateway:   make(map[resourceKey]nameSet),
+		models:           make(map[resourceKey]*v1alpha1.Model),
+		workspaces:       make(map[resourceKey]*v1alpha1.Workspace),
+		gateways:         make(map[resourceKey]*v1alpha1.Gateway),
+		snapshots:        make(map[resourceKey]store.SnapshotReservation),
 	}
 }
 
@@ -77,7 +77,11 @@ func NewStore() *MemoryStore {
 // of them, come back in a stable order.
 func sortByKey[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](items []T) {
 	sort.Slice(items, func(i, j int) bool {
-		return metaKey(items[i].GetMetadata()) < metaKey(items[j].GetMetadata())
+		a, b := metaKey(items[i].GetMetadata()), metaKey(items[j].GetMetadata())
+		if x, y := a.atespace+":"+a.name, b.atespace+":"+b.name; x != y {
+			return x < y
+		}
+		return a.atespace < b.atespace
 	})
 }
 
@@ -98,15 +102,15 @@ func paginate[T any](items []T, limit, offset int64) []T {
 	return items[offset : offset+limit]
 }
 
-func metaKey(m *v1alpha1.ObjectMeta) string {
+func metaKey(m *v1alpha1.ObjectMeta) resourceKey {
 	return taskKey(m.GetAtespace(), m.GetName())
 }
 
-func taskKey(atespace, name string) string {
+func taskKey(atespace, name string) resourceKey {
 	if atespace == "" {
 		atespace = "default"
 	}
-	return fmt.Sprintf("%s:%s", atespace, name)
+	return resourceKey{atespace: atespace, name: name}
 }
 
 func (s *MemoryStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
@@ -233,11 +237,11 @@ func (s *MemoryStore) unindexTaskLocked(task *v1alpha1.Task) {
 }
 
 // addBinding inserts taskName into index under (atespace, target) when target is non-empty.
-func addBinding(index map[bindingKey]nameSet, atespace, target, taskName string) {
+func addBinding(index map[resourceKey]nameSet, atespace, target, taskName string) {
 	if target == "" {
 		return
 	}
-	k := bindingKey{atespace: atespace, name: target}
+	k := resourceKey{atespace: atespace, name: target}
 	names := index[k]
 	if names == nil {
 		names = make(nameSet)
@@ -247,11 +251,11 @@ func addBinding(index map[bindingKey]nameSet, atespace, target, taskName string)
 }
 
 // removeBinding deletes taskName from index under (atespace, target) and prunes empty sets.
-func removeBinding(index map[bindingKey]nameSet, atespace, target, taskName string) {
+func removeBinding(index map[resourceKey]nameSet, atespace, target, taskName string) {
 	if target == "" {
 		return
 	}
-	k := bindingKey{atespace: atespace, name: target}
+	k := resourceKey{atespace: atespace, name: target}
 	names := index[k]
 	delete(names, taskName)
 	if len(names) == 0 {
@@ -260,14 +264,14 @@ func removeBinding(index map[bindingKey]nameSet, atespace, target, taskName stri
 }
 
 // listTaskNames returns sorted task names bound to target in atespace, capped at limit when limit > 0.
-func listTaskNames(index map[bindingKey]nameSet, atespace, target string, limit int64) []string {
+func listTaskNames(index map[resourceKey]nameSet, atespace, target string, limit int64) []string {
 	if target == "" {
 		return nil
 	}
 	if atespace == "" {
 		atespace = "default"
 	}
-	names := index[bindingKey{atespace: atespace, name: target}]
+	names := index[resourceKey{atespace: atespace, name: target}]
 	if len(names) == 0 {
 		return nil
 	}
