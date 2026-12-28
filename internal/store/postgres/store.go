@@ -126,7 +126,11 @@ func (s *Store) save(ctx context.Context, t table, meta *v1alpha1.ObjectMeta, m 
 	if keepSavedAt {
 		onConflict = `SET data = EXCLUDED.data`
 	}
-	_, err = s.pool.Exec(ctx, `
+	if t == tasksTable {
+		// A task with a snapshot reservation does not change.
+		onConflict += ` WHERE tasks.snapshot_reservation IS NULL`
+	}
+	res, err := s.pool.Exec(ctx, `
 		INSERT INTO `+string(t)+` (atespace, name, data, saved_at)
 		VALUES ($1, $2, $3, clock_timestamp())
 		ON CONFLICT (atespace, name) DO UPDATE
@@ -134,6 +138,9 @@ func (s *Store) save(ctx context.Context, t table, meta *v1alpha1.ObjectMeta, m 
 		meta.Atespace, meta.Name, string(data))
 	if err != nil {
 		return fmt.Errorf("saving %s: %w", t, err)
+	}
+	if res.RowsAffected() == 0 {
+		return store.ErrTaskConflict
 	}
 	return nil
 }
@@ -287,14 +294,15 @@ func (s *Store) listTaskNamesByField(ctx context.Context, fieldExpr, atespace, v
 func (s *Store) UpdateTaskStatus(ctx context.Context, atespace, name string, status *v1alpha1.TaskStatus) error {
 	atespace = defaultAtespace(atespace)
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var data []byte
-		err := tx.QueryRow(ctx, `SELECT data FROM tasks WHERE atespace = $1 AND name = $2 FOR UPDATE`,
-			atespace, name).Scan(&data)
+		data, claim, err := lockTask(ctx, tx, atespace, name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return store.ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("getting task: %w", err)
+		}
+		if claim != nil {
+			return store.ErrTaskConflict
 		}
 		var task v1alpha1.Task
 		if err := unmarshalOpts.Unmarshal(data, &task); err != nil {
@@ -314,7 +322,23 @@ func (s *Store) UpdateTaskStatus(ctx context.Context, atespace, name string, sta
 
 // DeleteTask removes a task. Deleting a missing task is not an error.
 func (s *Store) DeleteTask(ctx context.Context, atespace, name string) error {
-	return s.delete(ctx, tasksTable, atespace, name)
+	atespace = defaultAtespace(atespace)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		_, claim, err := lockTask(ctx, tx, atespace, name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("getting task: %w", err)
+		}
+		if claim != nil {
+			return store.ErrTaskConflict
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM tasks WHERE atespace = $1 AND name = $2`, atespace, name); err != nil {
+			return fmt.Errorf("deleting task: %w", err)
+		}
+		return nil
+	})
 }
 
 // --- Workspaces ---

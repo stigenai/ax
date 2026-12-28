@@ -654,7 +654,7 @@ Entries are in stack order, the same order as the commits.
 
 **Removal condition:** Remove the carry when upstream reports these actors or saves the task before it creates the actor.
 
-## Task snapshot reservation in the memory store
+## Task snapshot reservation in the memory and PostgreSQL stores
 
 **Bead:** `ax-j5i` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
 
@@ -664,12 +664,16 @@ Entries are in stack order, the same order as the commits.
 - `internal/store/memory/store.go`
 - `internal/store/memory/store_test.go`
 - `internal/store/memory/BUILD.bazel` (from the carry `ax-k2q`)
+- `internal/store/postgres/store.go`
+- `internal/store/postgres/schema.go`
+- `internal/store/postgres/schema.sql`
+- `internal/store/postgres/BUILD.bazel` (from the carry `ax-k2q`)
 
-**New files:** `internal/store/memory/snapshot.go`, `internal/store/memory/export_test.go`.
+**New files:** `internal/store/memory/snapshot.go`, `internal/store/memory/export_test.go`, `internal/store/postgres/snapshot.go`, `internal/store/postgres/snapshot_test.go`.
 
-**Tests:** `internal/store/memory/store_test.go`: `TestSnapshotReservation`, `TestSnapshotWriteConflict`, `TestSnapshotReservationRelease`, `TestSnapshotReservationRace`, `TestOpaqueKeys`, `TestListOrderByKey`.
+**Tests:** `internal/store/memory/store_test.go`: `TestSnapshotReservation`, `TestSnapshotWriteConflict`, `TestSnapshotReservationRelease`, `TestSnapshotReservationRace`, `TestOpaqueKeys`, `TestListOrderByKey`. `internal/store/postgres/snapshot_test.go`: `TestSnapshotReservation`, `TestSnapshotWriteConflict`, `TestSnapshotReservationRelease`, `TestSnapshotReservationRace`, `TestSnapshotReservationRestart`, `TestSchemaStartWithTaskWrite`. These tests need `AX_TEST_POSTGRES_URL`.
 
-**Notes:** `SnapshotReserver` reserves a task for a snapshot. While the reservation exists, `SaveTask`, `UpdateTaskStatus` and `DeleteTask` return `ErrTaskConflict`. No production code takes a reservation. The memory store keys resources by a struct, so names with `:` stay distinct.
+**Notes:** `SnapshotReserver` reserves a task for a snapshot. While the reservation exists, `SaveTask`, `UpdateTaskStatus` and `DeleteTask` return `ErrTaskConflict`. No production code takes a reservation. The memory store keys resources by a struct, so names with `:` stay distinct. The PostgreSQL store keeps the reservation in the `tasks.snapshot_reservation` column, outside the task data. SQL NULL alone means free. The column is additive: an old binary does not read it, so stop all old writers before a feature takes reservations.
 
 **Reason:** A snapshot operation must block other writes to its task.
 
