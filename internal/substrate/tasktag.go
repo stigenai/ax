@@ -27,6 +27,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/validate/content"
 )
 
+const taskTagPageSize = 500
+
 // goldenAtespace holds the Substrate golden snapshot tags, not task tags.
 const goldenAtespace = "ate-golden"
 
@@ -138,6 +140,62 @@ func (c *Client) CreateTaskTag(ctx context.Context, atespace, actor, tag string)
 		return nil, taskTagError(codes.DataLoss)
 	}
 	return taskTag(atespace, row)
+}
+
+// GetTaskTag returns one complete task tag of atespace.
+func (c *Client) GetTaskTag(ctx context.Context, atespace, tag string) (*TaskTag, error) {
+	if !isTaskAtespace(atespace) || !isTaskTagName(tag) {
+		return nil, taskTagError(codes.InvalidArgument)
+	}
+	row, err := callTaskTag(ctx, func() (*ateapipb.Tag, error) {
+		return c.control.GetTag(ctx, &ateapipb.GetTagRequest{Tag: &ateapipb.ObjectRef{Atespace: atespace, Name: tag}})
+	})
+	if err != nil {
+		return nil, err
+	}
+	if row.GetMetadata().GetName() != tag {
+		return nil, taskTagError(codes.DataLoss)
+	}
+	return taskTag(atespace, row)
+}
+
+// ListTaskTags returns the complete task tags of atespace in backend order. It
+// returns no tags when a page or a row is bad.
+func (c *Client) ListTaskTags(ctx context.Context, atespace string) ([]*TaskTag, error) {
+	if !isTaskAtespace(atespace) {
+		return nil, taskTagError(codes.InvalidArgument)
+	}
+	var tags []*TaskTag
+	seen := map[string]bool{}
+	req := &ateapipb.ListTagsRequest{Atespace: atespace, Options: &ateapipb.ListOptions{PageSize: taskTagPageSize}}
+	for {
+		resp, err := callTaskTag(ctx, func() (*ateapipb.ListTagsResponse, error) {
+			return c.control.ListTags(ctx, req)
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range resp.GetTags() {
+			tag, err := taskTag(atespace, row)
+			switch status.Code(err) {
+			case codes.OK:
+				tags = append(tags, tag)
+			case codes.NotFound, codes.FailedPrecondition:
+				// Hidden or incomplete.
+			default:
+				return nil, err
+			}
+		}
+		next := resp.GetNextPageToken()
+		if next == "" {
+			return tags, nil
+		}
+		if seen[next] {
+			return nil, taskTagError(codes.DataLoss)
+		}
+		seen[next] = true
+		req.Options.PageToken = next
+	}
 }
 
 // taskTag checks a backend tag of atespace, then projects it. The code is

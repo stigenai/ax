@@ -37,6 +37,8 @@ import (
 type taskTagAdapter interface {
 	SuspendTaskForTag(ctx context.Context, atespace, actor string) error
 	CreateTaskTag(ctx context.Context, atespace, actor, tag string) (*TaskTag, error)
+	GetTaskTag(ctx context.Context, atespace, tag string) (*TaskTag, error)
+	ListTaskTags(ctx context.Context, atespace string) ([]*TaskTag, error)
 }
 
 // tagBackend is a gRPC Control server that records every RPC it receives.
@@ -139,6 +141,10 @@ func healthy(_ context.Context, req any) (any, error) {
 	case *ateapipb.CreateTagRequest:
 		md := r.GetTag().GetMetadata()
 		return completedTag(md.GetAtespace(), r.GetTag().GetSourceActor().GetName(), md.GetName()), nil
+	case *ateapipb.GetTagRequest:
+		return completedTag(r.GetTag().GetAtespace(), "task", r.GetTag().GetName()), nil
+	case *ateapipb.ListTagsRequest:
+		return &ateapipb.ListTagsResponse{Tags: []*ateapipb.Tag{completedTag(r.GetAtespace(), "task", "snap")}}, nil
 	}
 	return nil, status.Error(codes.Unimplemented, "unexpected method")
 }
@@ -161,6 +167,20 @@ var taskTagOps = []taskTagOp{
 			return nil, err
 		}
 		return tag, err
+	}},
+	{"get", "GetTag", []int{0, 2}, func(ctx context.Context, a taskTagAdapter, v [3]string) (any, error) {
+		tag, err := a.GetTaskTag(ctx, v[0], v[2])
+		if tag == nil {
+			return nil, err
+		}
+		return tag, err
+	}},
+	{"list", "ListTags", []int{0}, func(ctx context.Context, a taskTagAdapter, v [3]string) (any, error) {
+		tags, err := a.ListTaskTags(ctx, v[0])
+		if tags == nil {
+			return nil, err
+		}
+		return tags, err
 	}},
 }
 
@@ -304,6 +324,11 @@ var tagRows = []struct {
 	{"unknown copy state", func(t *ateapipb.Tag) { t.Status.Snapshot.DurableSnapshot.State = 99 }, codes.DataLoss},
 	{"no copy URI", func(t *ateapipb.Tag) { t.Status.Snapshot.DurableSnapshot.Object = nil }, codes.DataLoss},
 	{"no durable copy", func(t *ateapipb.Tag) { t.Status.Snapshot.DurableSnapshot = nil }, codes.DataLoss},
+	{"setup source", func(t *ateapipb.Tag) { t.SourceActor.Name = "ax-ws-setup-x" }, codes.DataLoss},
+	{"workspace name", func(t *ateapipb.Tag) { t.Metadata.Name = "ws-0123456789abcdef-x" }, codes.DataLoss},
+	{"published pending", func(t *ateapipb.Tag) {
+		t.Scope, t.Status.Snapshot.DurableSnapshot.State = ateapipb.TagScope_TAG_SCOPE_PUBLISHED, pending
+	}, codes.DataLoss},
 	{"reserved only", func(t *ateapipb.Tag) { t.Status.Snapshot = nil }, codes.FailedPrecondition},
 	{"pending copy", func(t *ateapipb.Tag) { t.Status.Snapshot.DurableSnapshot.State = pending }, codes.FailedPrecondition},
 	{"deleting", func(t *ateapipb.Tag) { t.Metadata.DeleteTime = timestamppb.Now() }, codes.FailedPrecondition},
@@ -486,6 +511,24 @@ func TestTaskTagProjection(t *testing.T) {
 	}
 	assertProjection(t, tag)
 
+	reads := projectionRow()
+	_, _, reader := newTagBackend(t, func(_ context.Context, req any) (any, error) {
+		if _, ok := req.(*ateapipb.ListTagsRequest); ok {
+			return &ateapipb.ListTagsResponse{Tags: []*ateapipb.Tag{reads}}, nil
+		}
+		return reads, nil
+	})
+	got, err := reader.GetTaskTag(context.Background(), "team", "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProjection(t, got)
+	listed, err := reader.ListTaskTags(context.Background(), "team")
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("list = %v, err = %v", listed, err)
+	}
+	assertProjection(t, listed[0])
+
 	row.Metadata.CreateTime = nil
 	tag, err = adapter.CreateTaskTag(context.Background(), "team", "task", "snap")
 	if err != nil || !tag.CreateTime.IsZero() {
@@ -513,5 +556,172 @@ func TestTaskTagReadiness(t *testing.T) {
 				t.Fatalf("calls = %s, want one CreateTag", got)
 			}
 		})
+	}
+}
+
+// getDiffers and listDiffers hold the rows where a read gives another code than
+// create does. NotFound and FailedPrecondition rows leave no list entry.
+var (
+	getDiffers = map[string]codes.Code{
+		"other source actor": codes.OK,
+		"published":          codes.NotFound,
+		"published pending":  codes.NotFound,
+		"setup source":       codes.NotFound,
+	}
+	listDiffers = map[string]codes.Code{
+		"other source actor": codes.OK,
+		"other tag name":     codes.OK,
+		"published":          codes.NotFound,
+		"published pending":  codes.NotFound,
+		"setup source":       codes.NotFound,
+		"workspace name":     codes.NotFound,
+	}
+)
+
+func TestTaskTagReadinessReads(t *testing.T) {
+	for _, tc := range tagRows {
+		want := tc.want
+		if code, ok := getDiffers[tc.name]; ok {
+			want = code
+		}
+		t.Run("get/"+tc.name, func(t *testing.T) {
+			backend, _, adapter := newTagBackend(t, func(context.Context, any) (any, error) {
+				return editedTag(tc.edit), nil
+			})
+			tag, err := adapter.GetTaskTag(context.Background(), "team", "snap")
+			if status.Code(err) != want || (tag != nil) != (want == codes.OK) {
+				t.Fatalf("tag = %v, code = %v (%v), want %v", tag, status.Code(err), err, want)
+			}
+			if got := backend.calls(); got != "GetTag" {
+				t.Fatalf("calls = %s, want one GetTag", got)
+			}
+			ref := &ateapipb.GetTagRequest{Tag: &ateapipb.ObjectRef{Atespace: "team", Name: "snap"}}
+			if !proto.Equal(backend.reqs[0], ref) {
+				t.Fatalf("request = %v, want %v", backend.reqs[0], ref)
+			}
+		})
+
+		listed := tc.want
+		if code, ok := listDiffers[tc.name]; ok {
+			listed = code
+		}
+		t.Run("list/"+tc.name, func(t *testing.T) {
+			backend, _, adapter := newTagBackend(t, func(context.Context, any) (any, error) {
+				return &ateapipb.ListTagsResponse{Tags: []*ateapipb.Tag{editedTag(tc.edit)}}, nil
+			})
+			tags, err := adapter.ListTaskTags(context.Background(), "team")
+			wantErr, wantRows := codes.OK, 0
+			switch listed {
+			case codes.OK:
+				wantRows = 1
+			case codes.DataLoss:
+				wantErr = codes.DataLoss
+			}
+			if status.Code(err) != wantErr || len(tags) != wantRows {
+				t.Fatalf("tags = %v, code = %v (%v), want %d rows and %v", tags, status.Code(err), err, wantRows, wantErr)
+			}
+			if got := backend.calls(); got != "ListTags" {
+				t.Fatalf("calls = %s, want one ListTags", got)
+			}
+		})
+	}
+}
+
+func namedTag(name string, state ateapipb.SnapshotStorageState) *ateapipb.Tag {
+	tag := completedTag("team", "task", name)
+	tag.Status.Snapshot.DurableSnapshot.State = state
+	return tag
+}
+
+func TestListTaskTagsPages(t *testing.T) {
+	published := namedTag("shared", completed)
+	published.Scope = ateapipb.TagScope_TAG_SCOPE_PUBLISHED
+	page := func(next string, tags ...*ateapipb.Tag) *ateapipb.ListTagsResponse {
+		return &ateapipb.ListTagsResponse{Tags: tags, NextPageToken: next}
+	}
+	good := page("a/b c:d", namedTag("zz", completed))
+	cases := []struct {
+		name  string
+		pages []*ateapipb.ListTagsResponse // A nil page is a backend error.
+		want  codes.Code
+		rows  string
+	}{
+		{"mixed pages", []*ateapipb.ListTagsResponse{
+			good, page("2"), page("3", namedTag("half", pending), published),
+			page("", namedTag("half2", pending), namedTag("bb", completed), namedTag("aa", completed)),
+		}, codes.OK, "zz,bb,aa"},
+		{"repeated token", []*ateapipb.ListTagsResponse{good, page("a/b c:d")}, codes.DataLoss, ""},
+		{"token cycle", []*ateapipb.ListTagsResponse{good, page("x"), page("a/b c:d")}, codes.DataLoss, ""},
+		{"malformed row", []*ateapipb.ListTagsResponse{good, page("", &ateapipb.Tag{})}, codes.DataLoss, ""},
+		{"page error", []*ateapipb.ListTagsResponse{good, nil}, codes.Unavailable, ""},
+		{"canceled", []*ateapipb.ListTagsResponse{good, page("x"), page("")}, codes.Canceled, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var served int
+			backend, _, adapter := newTagBackend(t, func(context.Context, any) (any, error) {
+				if served >= len(tc.pages) {
+					return nil, status.Error(codes.OutOfRange, "no more pages")
+				}
+				resp := tc.pages[served]
+				served++
+				if tc.name == "canceled" && served == 2 {
+					cancel()
+				}
+				if resp == nil {
+					return nil, status.Error(codes.Unavailable, "down")
+				}
+				return resp, nil
+			})
+			tags, err := adapter.ListTaskTags(ctx, "team")
+			var names []string
+			for _, tag := range tags {
+				names = append(names, tag.Name)
+			}
+			if status.Code(err) != tc.want || strings.Join(names, ",") != tc.rows || (err != nil && tags != nil) {
+				t.Fatalf("rows = %v, code = %v (%v), want %q and %v", names, status.Code(err), err, tc.rows, tc.want)
+			}
+			wantCalls := len(tc.pages)
+			if tc.name == "canceled" {
+				wantCalls = 2
+			}
+			token := ""
+			backend.mu.Lock()
+			defer backend.mu.Unlock()
+			if len(backend.reqs) != wantCalls {
+				t.Fatalf("calls = %v, want %d ListTags", backend.methods, wantCalls)
+			}
+			for i, req := range backend.reqs {
+				want := &ateapipb.ListTagsRequest{Atespace: "team", Options: &ateapipb.ListOptions{PageSize: 500, PageToken: token}}
+				if !proto.Equal(req, want) {
+					t.Fatalf("request %d = %v, want %v", i, req, want)
+				}
+				token = tc.pages[i].GetNextPageToken()
+			}
+		})
+	}
+}
+
+// Workspace cleanup reads raw tags of all atespaces. Task tag rules must not
+// hide rows from it.
+func TestTaskTagCleanupInventory(t *testing.T) {
+	published := namedTag("shared", completed)
+	published.Scope = ateapipb.TagScope_TAG_SCOPE_PUBLISHED
+	rows := []*ateapipb.Tag{
+		namedTag("ws-0123456789abcdef-r1", completed),
+		namedTag("half", pending),
+		published,
+	}
+	backend, client, _ := newTagBackend(t, func(context.Context, any) (any, error) {
+		return &ateapipb.ListTagsResponse{Tags: rows}, nil
+	})
+	tags, err := client.ListTags(context.Background(), "")
+	if err != nil || len(tags) != len(rows) {
+		t.Fatalf("tags = %v, err = %v, want %d rows", tags, err, len(rows))
+	}
+	if req := backend.reqs[0].(*ateapipb.ListTagsRequest); req.GetAtespace() != "" {
+		t.Fatalf("atespace = %q, want all", req.GetAtespace())
 	}
 }
