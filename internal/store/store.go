@@ -23,7 +23,46 @@ import (
 
 var (
 	ErrNotFound = errors.New("resource not found")
+	// ErrTaskConflict reports that a task write or a snapshot reservation call
+	// does not agree with the current task or its active reservation.
+	ErrTaskConflict = errors.New("task snapshot reservation conflict")
 )
+
+// SnapshotPhaseReserved is the phase of a new snapshot reservation.
+const SnapshotPhaseReserved = "reserved"
+
+// SnapshotReservation is one claim on a task for a snapshot. It is internal
+// state and is not part of the Task resource.
+type SnapshotReservation struct {
+	Atespace         string
+	TaskName         string
+	TaskUID          string
+	OperationID      string
+	TagName          string
+	ActorUID         string
+	TemplateAtespace string
+	TemplateName     string
+	TemplateUID      string
+	// Phase is set by the store.
+	Phase string
+}
+
+// SnapshotReserver reserves tasks for snapshots. While a task has a
+// reservation, SaveTask, UpdateTaskStatus and DeleteTask of that task return
+// ErrTaskConflict.
+type SnapshotReserver interface {
+	// ReserveSnapshot claims a live task. The caller must set all fields
+	// except Phase, with a new OperationID for each attempt. It returns
+	// ErrNotFound if the task does not exist. It returns ErrTaskConflict if the
+	// UID does not agree, the task is in deletion or the task has a claim.
+	ReserveSnapshot(ctx context.Context, r SnapshotReservation) error
+	// GetSnapshotReservation returns ErrNotFound if the task has no claim.
+	GetSnapshotReservation(ctx context.Context, atespace, name string) (SnapshotReservation, error)
+	// AbortSnapshotReservation removes a claim in phase reserved. It returns
+	// ErrNotFound if the task has no claim, and ErrTaskConflict if the UID,
+	// operation ID or phase does not agree.
+	AbortSnapshotReservation(ctx context.Context, atespace, name, taskUID, operationID string) error
+}
 
 // TODO(jbd): Better pagination.
 

@@ -653,3 +653,24 @@ Entries are in stack order, the same order as the commits.
 **Reason:** A failed create can leave an actor with no task row. The count and log show these actors.
 
 **Removal condition:** Remove the carry when upstream reports these actors or saves the task before it creates the actor.
+
+## Task snapshot reservation in the memory store
+
+**Bead:** `ax-j5i` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:**
+
+- `internal/store/store.go`
+- `internal/store/memory/store.go`
+- `internal/store/memory/store_test.go`
+- `internal/store/memory/BUILD.bazel` (from the carry `ax-k2q`)
+
+**New files:** `internal/store/memory/snapshot.go`, `internal/store/memory/export_test.go`.
+
+**Tests:** `internal/store/memory/store_test.go`: `TestSnapshotReservation`, `TestSnapshotWriteConflict`, `TestSnapshotReservationRelease`, `TestSnapshotReservationRace`, `TestOpaqueKeys`, `TestListOrderByKey`.
+
+**Notes:** `SnapshotReserver` reserves a task for a snapshot. While the reservation exists, `SaveTask`, `UpdateTaskStatus` and `DeleteTask` return `ErrTaskConflict`. No production code takes a reservation. The memory store keys resources by a struct, so names with `:` stay distinct.
+
+**Reason:** A snapshot operation must block other writes to its task.
+
+**Removal condition:** Remove the carry when upstream has an equivalent task reservation.

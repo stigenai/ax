@@ -17,7 +17,6 @@ package memory
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sort"
 	"sync"
@@ -37,6 +36,7 @@ func clone[T proto.Message](m T) T {
 }
 
 // bindingKey identifies a bound Workspace or Gateway within an atespace.
+// The store also keys each resource by it, so names that contain ":" stay distinct.
 type bindingKey struct {
 	atespace string
 	name     string
@@ -48,12 +48,14 @@ type nameSet map[string]struct{}
 // MemoryStore is an in-memory implementation of store.Store for testing and single-node setups.
 type MemoryStore struct {
 	mu               sync.RWMutex
-	tasks            map[string]*v1alpha1.Task
+	tasks            map[bindingKey]*v1alpha1.Task
 	tasksByWorkspace map[bindingKey]nameSet
 	tasksByGateway   map[bindingKey]nameSet
-	models           map[string]*v1alpha1.Model
-	workspaces       map[string]*v1alpha1.Workspace
-	gateways         map[string]*v1alpha1.Gateway
+	models           map[bindingKey]*v1alpha1.Model
+	workspaces       map[bindingKey]*v1alpha1.Workspace
+	gateways         map[bindingKey]*v1alpha1.Gateway
+	// snapshots holds the active claims, by task key.
+	snapshots map[bindingKey]store.SnapshotReservation
 }
 
 var _ store.Store = (*MemoryStore)(nil)
@@ -61,12 +63,13 @@ var _ store.Store = (*MemoryStore)(nil)
 // NewStore creates a new in-memory Store.
 func NewStore() *MemoryStore {
 	return &MemoryStore{
-		tasks:            make(map[string]*v1alpha1.Task),
+		tasks:            make(map[bindingKey]*v1alpha1.Task),
 		tasksByWorkspace: make(map[bindingKey]nameSet),
 		tasksByGateway:   make(map[bindingKey]nameSet),
-		models:           make(map[string]*v1alpha1.Model),
-		workspaces:       make(map[string]*v1alpha1.Workspace),
-		gateways:         make(map[string]*v1alpha1.Gateway),
+		models:           make(map[bindingKey]*v1alpha1.Model),
+		workspaces:       make(map[bindingKey]*v1alpha1.Workspace),
+		gateways:         make(map[bindingKey]*v1alpha1.Gateway),
+		snapshots:        make(map[bindingKey]store.SnapshotReservation),
 	}
 }
 
@@ -74,7 +77,11 @@ func NewStore() *MemoryStore {
 // of them, come back in a stable order.
 func sortByKey[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](items []T) {
 	sort.Slice(items, func(i, j int) bool {
-		return metaKey(items[i].GetMetadata()) < metaKey(items[j].GetMetadata())
+		a, b := metaKey(items[i].GetMetadata()), metaKey(items[j].GetMetadata())
+		if x, y := a.atespace+":"+a.name, b.atespace+":"+b.name; x != y {
+			return x < y
+		}
+		return a.atespace < b.atespace
 	})
 }
 
@@ -95,15 +102,15 @@ func paginate[T any](items []T, limit, offset int64) []T {
 	return items[offset : offset+limit]
 }
 
-func metaKey(m *v1alpha1.ObjectMeta) string {
+func metaKey(m *v1alpha1.ObjectMeta) bindingKey {
 	return taskKey(m.GetAtespace(), m.GetName())
 }
 
-func taskKey(atespace, name string) string {
+func taskKey(atespace, name string) bindingKey {
 	if atespace == "" {
 		atespace = "default"
 	}
-	return fmt.Sprintf("%s:%s", atespace, name)
+	return bindingKey{atespace: atespace, name: name}
 }
 
 func (s *MemoryStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
@@ -130,13 +137,16 @@ func (s *MemoryStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
 	cp := clone(task)
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, held := s.snapshots[key]; held {
+		return store.ErrTaskConflict
+	}
 	if old, ok := s.tasks[key]; ok {
 		s.unindexTaskLocked(old)
 	}
 	s.tasks[key] = cp
 	s.indexTaskLocked(cp)
-	s.mu.Unlock()
-
 	return nil
 }
 
@@ -171,6 +181,9 @@ func (s *MemoryStore) UpdateTaskStatus(ctx context.Context, atespace, name strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if _, held := s.snapshots[key]; held {
+		return store.ErrTaskConflict
+	}
 	t, ok := s.tasks[key]
 	if !ok {
 		return store.ErrNotFound
@@ -183,6 +196,9 @@ func (s *MemoryStore) DeleteTask(ctx context.Context, atespace, name string) err
 	key := taskKey(atespace, name)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, held := s.snapshots[key]; held {
+		return store.ErrTaskConflict
+	}
 	if old, ok := s.tasks[key]; ok {
 		s.unindexTaskLocked(old)
 		delete(s.tasks, key)
