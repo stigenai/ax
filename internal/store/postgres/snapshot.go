@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"unicode/utf8"
 
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/pkg/apis/v1alpha1"
@@ -47,30 +46,16 @@ func decodeClaim(claim []byte, atespace, name string) (store.SnapshotReservation
 	if err := json.Unmarshal(claim, &r); err != nil {
 		return store.SnapshotReservation{}, fmt.Errorf("decoding snapshot reservation: %w", err)
 	}
-	if r.Atespace != atespace || r.TaskName != name || r.Phase == "" || !complete(r) {
+	if r.Atespace != atespace || r.TaskName != name || r.Phase == "" || !r.Complete() {
 		return store.SnapshotReservation{}, errors.New("corrupt snapshot reservation")
 	}
 	return r, nil
 }
 
-// complete reports whether all identity fields of r are set.
-func complete(r store.SnapshotReservation) bool {
-	for _, v := range []string{
-		r.Atespace, r.TaskName, r.TaskUID, r.OperationID, r.TagName,
-		r.ActorUID, r.TemplateAtespace, r.TemplateName, r.TemplateUID,
-	} {
-		// JSON changes invalid UTF-8, so the stored identity would differ.
-		if v == "" || !utf8.ValidString(v) {
-			return false
-		}
-	}
-	return true
-}
-
 // ReserveSnapshot implements store.SnapshotReserver.
 func (s *Store) ReserveSnapshot(ctx context.Context, r store.SnapshotReservation) error {
-	if !complete(r) {
-		return errors.New("snapshot reservation: all identity fields are required, in UTF-8")
+	if !r.Complete() {
+		return errors.New("snapshot reservation: all identity fields are required, in UTF-8 without NUL")
 	}
 	r.Phase = store.SnapshotPhaseReserved
 	claim, err := json.Marshal(r)
@@ -106,6 +91,10 @@ func (s *Store) ReserveSnapshot(ctx context.Context, r store.SnapshotReservation
 // GetSnapshotReservation implements store.SnapshotReserver.
 func (s *Store) GetSnapshotReservation(ctx context.Context, atespace, name string) (store.SnapshotReservation, error) {
 	atespace = defaultAtespace(atespace)
+	// No claim has such a key, and PostgreSQL rejects it in a query.
+	if !store.ValidIdentity(atespace, name) {
+		return store.SnapshotReservation{}, store.ErrNotFound
+	}
 	var claim []byte
 	err := s.pool.QueryRow(ctx, `SELECT snapshot_reservation FROM tasks WHERE atespace = $1 AND name = $2`,
 		atespace, name).Scan(&claim)
@@ -120,8 +109,8 @@ func (s *Store) GetSnapshotReservation(ctx context.Context, atespace, name strin
 
 // AbortSnapshotReservation implements store.SnapshotReserver.
 func (s *Store) AbortSnapshotReservation(ctx context.Context, atespace, name, taskUID, operationID string) error {
-	if atespace == "" || name == "" || taskUID == "" || operationID == "" {
-		return errors.New("snapshot abort: atespace, task name, task UID and operation ID are required")
+	if !store.ValidIdentity(atespace, name, taskUID, operationID) {
+		return errors.New("snapshot abort: atespace, task name, task UID and operation ID are required, in UTF-8 without NUL")
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		_, claim, err := lockTask(ctx, tx, atespace, name)

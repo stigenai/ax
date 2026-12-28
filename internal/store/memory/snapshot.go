@@ -28,13 +28,8 @@ func (s *MemoryStore) ReserveSnapshot(ctx context.Context, r store.SnapshotReser
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, v := range []string{
-		r.Atespace, r.TaskName, r.TaskUID, r.OperationID, r.TagName,
-		r.ActorUID, r.TemplateAtespace, r.TemplateName, r.TemplateUID,
-	} {
-		if v == "" {
-			return errors.New("snapshot reservation: all identity fields are required")
-		}
+	if !r.Complete() {
+		return errors.New("snapshot reservation: all identity fields are required, in UTF-8 without NUL")
 	}
 	key := taskKey(r.Atespace, r.TaskName)
 
@@ -70,8 +65,8 @@ func (s *MemoryStore) AbortSnapshotReservation(ctx context.Context, atespace, na
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if atespace == "" || name == "" || taskUID == "" || operationID == "" {
-		return errors.New("snapshot abort: atespace, task name, task UID and operation ID are required")
+	if !store.ValidIdentity(atespace, name, taskUID, operationID) {
+		return errors.New("snapshot abort: atespace, task name, task UID and operation ID are required, in UTF-8 without NUL")
 	}
 	key := taskKey(atespace, name)
 
