@@ -674,3 +674,21 @@ Entries are in stack order, the same order as the commits.
 **Reason:** A snapshot operation must block other writes to its task.
 
 **Removal condition:** Remove the carry when upstream has an equivalent task reservation.
+
+## Single-attempt task tag adapter
+
+**Bead:** `ax-7a105c` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:**
+
+- `internal/substrate/BUILD.bazel`
+
+**New files:** `internal/substrate/tasktag.go`.
+
+**Tests:** `internal/substrate/tasktag_test.go`.
+
+**Notes:** `SuspendTaskForTag` and `CreateTaskTag` each send one RPC and never retry. They reject workspace setup actors and the `ws-<16 hex>-` tag prefix before any RPC. Errors carry a fixed message. No production code calls them.
+
+**Reason:** The workspace tag paths retry and delete tags. A task tag must not use those paths.
+
+**Removal condition:** Remove the carry when upstream has an equivalent adapter.
