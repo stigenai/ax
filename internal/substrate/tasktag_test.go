@@ -199,7 +199,14 @@ func TestTaskTagInputBoundary(t *testing.T) {
 	}
 	valid := []string{
 		"a", strings.Repeat("a", 63), "a-b", "x-ax-ws-setup-y", "ws-demo-tag", "x-ws-0123456789abcdef-y",
-		"ws-0123456789abcde-x", "ws-0123456789abcdef0-x",
+		"ws-0123456789abcde-x", "ws-0123456789abcdef0-x", "ws-0123456789abcdeg-x", "ws-01234567-9abcdef-x",
+		"abc-0123456789abcdef-x", "ate-golden-x", "ax-ws-setup",
+	}
+	// A name that one position reserves is valid in the other positions.
+	validAt := [3][]string{
+		{"ax-ws-setup-x", "ws-0123456789abcdef-x"},
+		{"ate-golden", "ws-0123456789abcdef-x"},
+		{"ate-golden", "ax-ws-setup-x"},
 	}
 	for _, op := range taskTagOps {
 		for _, position := range op.uses {
@@ -219,7 +226,7 @@ func TestTaskTagInputBoundary(t *testing.T) {
 	// Each valid value reaches the backend unchanged.
 	for _, op := range taskTagOps {
 		for _, position := range op.uses {
-			for _, value := range valid {
+			for _, value := range append(append([]string{}, valid...), validAt[position]...) {
 				args := goodArgs
 				args[position] = value
 				if _, err := op.call(context.Background(), adapter, args); err != nil {
@@ -249,11 +256,12 @@ func TestCreateTaskTagScope(t *testing.T) {
 }
 
 func TestTaskTagDurableSuspend(t *testing.T) {
-	cases := []struct {
+	type suspendCase struct {
 		name string
 		edit func(*ateapipb.Actor)
 		want codes.Code
-	}{
+	}
+	cases := []suspendCase{
 		{"durable", func(*ateapipb.Actor) {}, codes.OK},
 		{"newest generation completed", func(a *ateapipb.Actor) {
 			a.Status.Snapshots = []*ateapipb.Snapshot{actorSnapshot(2, completed), actorSnapshot(1, pending)}
@@ -264,12 +272,22 @@ func TestTaskTagDurableSuspend(t *testing.T) {
 		{"foreign atespace", func(a *ateapipb.Actor) { a.Metadata.Atespace = "other" }, codes.DataLoss},
 		{"other actor", func(a *ateapipb.Actor) { a.Metadata.Name = "other" }, codes.DataLoss},
 		{"no actor UID", func(a *ateapipb.Actor) { a.Metadata.Uid = "" }, codes.DataLoss},
-		{"running", func(a *ateapipb.Actor) { a.Status.State = ateapipb.ActorState_ACTOR_STATE_RUNNING }, codes.FailedPrecondition},
-		{"suspending", func(a *ateapipb.Actor) { a.Status.State = ateapipb.ActorState_ACTOR_STATE_SUSPENDING }, codes.FailedPrecondition},
+		{"unknown state", func(a *ateapipb.Actor) { a.Status.State = 99 }, codes.FailedPrecondition},
+		{"unknown copy state", func(a *ateapipb.Actor) { a.Status.Snapshots[0].DurableSnapshot.State = 99 }, codes.FailedPrecondition},
 		{"no snapshot", func(a *ateapipb.Actor) { a.Status.Snapshots = nil }, codes.FailedPrecondition},
 		{"no template UID", func(a *ateapipb.Actor) { a.Status.Snapshots[0].ActorTemplateUid = "" }, codes.FailedPrecondition},
 		{"no URI", func(a *ateapipb.Actor) { a.Status.Snapshots[0].DurableSnapshot.Object = nil }, codes.FailedPrecondition},
 		{"no durable copy", func(a *ateapipb.Actor) { a.Status.Snapshots[0].DurableSnapshot = nil }, codes.FailedPrecondition},
+	}
+	for value := range ateapipb.ActorState_name {
+		if state := ateapipb.ActorState(value); state != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+			cases = append(cases, suspendCase{state.String(), func(a *ateapipb.Actor) { a.Status.State = state }, codes.FailedPrecondition})
+		}
+	}
+	for value := range ateapipb.SnapshotStorageState_name {
+		if state := ateapipb.SnapshotStorageState(value); state != completed {
+			cases = append(cases, suspendCase{state.String(), func(a *ateapipb.Actor) { a.Status.Snapshots[0].DurableSnapshot.State = state }, codes.FailedPrecondition})
+		}
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,6 +341,19 @@ var tagRows = []struct {
 	{"unspecified snapshot owner", func(t *ateapipb.Tag) { t.Status.Snapshot.Owner = ateapipb.SnapshotOwner_SNAPSHOT_OWNER_UNSPECIFIED }, codes.DataLoss},
 	{"unknown snapshot owner", func(t *ateapipb.Tag) { t.Status.Snapshot.Owner = 99 }, codes.DataLoss},
 	{"other snapshot uuid", func(t *ateapipb.Tag) { t.Status.Snapshot.Uuid = "other" }, codes.DataLoss},
+	{"no snapshot uuid", func(t *ateapipb.Tag) { t.Status.Snapshot.Uuid = "" }, codes.DataLoss},
+	{"pending without copy URI", func(t *ateapipb.Tag) {
+		t.Status.Snapshot.DurableSnapshot.State, t.Status.Snapshot.DurableSnapshot.Object = pending, nil
+	}, codes.DataLoss},
+	{"published without tag UID", func(t *ateapipb.Tag) {
+		t.Scope, t.Metadata.Uid, t.Status.Snapshot.Uuid = ateapipb.TagScope_TAG_SCOPE_PUBLISHED, "", ""
+	}, codes.DataLoss},
+	{"published with an actor-owned snapshot", func(t *ateapipb.Tag) {
+		t.Scope, t.Status.Snapshot.Owner = ateapipb.TagScope_TAG_SCOPE_PUBLISHED, ateapipb.SnapshotOwner_SNAPSHOT_OWNER_ACTOR
+	}, codes.DataLoss},
+	{"deleting with an actor-owned snapshot", func(t *ateapipb.Tag) {
+		t.Metadata.DeleteTime, t.Status.Snapshot.Owner = timestamppb.Now(), ateapipb.SnapshotOwner_SNAPSHOT_OWNER_ACTOR
+	}, codes.DataLoss},
 	{"unspecified copy state", func(t *ateapipb.Tag) { t.Status.Snapshot.DurableSnapshot.State = 0 }, codes.DataLoss},
 	{"unknown copy state", func(t *ateapipb.Tag) { t.Status.Snapshot.DurableSnapshot.State = 99 }, codes.DataLoss},
 	{"no copy URI", func(t *ateapipb.Tag) { t.Status.Snapshot.DurableSnapshot.Object = nil }, codes.DataLoss},
@@ -372,9 +403,9 @@ func TestTaskTagFailure(t *testing.T) {
 		codes.Canceled, codes.DeadlineExceeded, codes.NotFound, codes.AlreadyExists, codes.FailedPrecondition,
 		codes.Unauthenticated, codes.PermissionDenied, codes.Unavailable, codes.ResourceExhausted,
 	}
-	want := map[codes.Code]codes.Code{
-		codes.Aborted: codes.Internal, codes.Unknown: codes.Internal, codes.InvalidArgument: codes.Internal,
-		codes.DataLoss: codes.Internal, codes.Unimplemented: codes.Internal,
+	want := map[codes.Code]codes.Code{99: codes.Internal}
+	for code := codes.Canceled; code <= codes.Unauthenticated; code++ {
+		want[code] = codes.Internal
 	}
 	for _, code := range kept {
 		want[code] = code
@@ -413,6 +444,16 @@ func TestTaskTagFailure(t *testing.T) {
 			result, err := op.call(ctx, any(counted).(taskTagAdapter), goodArgs)
 			if result != nil || status.Code(err) != codes.Canceled || dispatched != 0 || backend.calls() != "" {
 				t.Errorf("result = %v, code = %v, dispatched = %d, calls = %q", result, status.Code(err), dispatched, backend.calls())
+			}
+		})
+
+		t.Run(op.name+"/expired before the call", func(t *testing.T) {
+			ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+			defer cancel()
+			backend, _, adapter := newTagBackend(t, healthy)
+			result, err := op.call(ctx, adapter, goodArgs)
+			if result != nil || status.Code(err) != codes.DeadlineExceeded || backend.calls() != "" {
+				t.Errorf("result = %v, code = %v, calls = %q", result, status.Code(err), backend.calls())
 			}
 		})
 
