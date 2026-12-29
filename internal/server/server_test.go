@@ -733,6 +733,27 @@ func TestModelWritesSerialize(t *testing.T) {
 	})
 }
 
+func TestModelWritesLockError(t *testing.T) {
+	srv := server.NewServer(memory.NewStore(), newTestTaskManager(substratetest.NewServer(t)))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	t.Run("UpdateModel", func(t *testing.T) {
+		_, err := srv.UpdateModel(ctx, &v1alpha1.UpdateModelRequest{
+			Model: &v1alpha1.Model{Metadata: &v1alpha1.ObjectMeta{Name: "model"}},
+		})
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("UpdateModel = %v, want Aborted", err)
+		}
+	})
+	t.Run("DeleteModel", func(t *testing.T) {
+		_, err := srv.DeleteModel(ctx, &v1alpha1.DeleteModelRequest{Atespace: "default", Name: "model"})
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("DeleteModel = %v, want Aborted", err)
+		}
+	})
+}
+
 type failGetModelStore struct {
 	store.Store
 	err error
