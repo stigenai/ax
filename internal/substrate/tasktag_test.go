@@ -469,6 +469,7 @@ func TestCreateTaskTagCollision(t *testing.T) {
 			existing := completedTag("team", "task", "snap")
 			existing.Status.Snapshot.DurableSnapshot.State = state
 			before := proto.Clone(existing)
+			inventory := make(map[string]*ateapipb.Tag)
 			backend, _, adapter := newTagBackend(t, func(context.Context, any) (any, error) {
 				return nil, backendError(t, sent)
 			})
@@ -479,7 +480,7 @@ func TestCreateTaskTagCollision(t *testing.T) {
 			if got := backend.calls(); got != "CreateTag" {
 				t.Errorf("%v/%v: calls = %s, want one CreateTag", state, sent, got)
 			}
-			if !proto.Equal(existing, before) {
+			if !proto.Equal(inventory["snap"], before) {
 				t.Errorf("%v/%v: existing tag changed", state, sent)
 			}
 		}
