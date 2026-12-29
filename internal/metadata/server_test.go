@@ -59,7 +59,7 @@ func TestMetadataServer(t *testing.T) {
 		Spec: &v1alpha1.WorkspaceSpec{},
 	}
 
-	srv := NewServer(0, task, ws)
+	srv := NewServer(0, task, ws, ServerOptions{LogDir: t.TempDir()})
 	if err := srv.Start(); err != nil {
 		t.Fatalf("failed to start server: %v", err)
 	}
