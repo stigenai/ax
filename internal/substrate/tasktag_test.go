@@ -463,27 +463,56 @@ func TestTaskTagFailure(t *testing.T) {
 }
 
 func TestCreateTaskTagCollision(t *testing.T) {
-	for _, state := range []ateapipb.SnapshotStorageState{pending, completed} {
-		// The copy fails after the reservation, or the name is already in use.
-		for _, sent := range []codes.Code{codes.Internal, codes.AlreadyExists} {
-			existing := completedTag("team", "task", "snap")
-			existing.Status.Snapshot.DurableSnapshot.State = state
-			before := proto.Clone(existing)
+	for _, tc := range []struct {
+		name string
+		row  *ateapipb.Tag
+		code codes.Code
+	}{
+		{"copy fails", nil, codes.Internal},
+		{"pending collision", namedTag("snap", pending), codes.AlreadyExists},
+		{"completed collision", namedTag("snap", completed), codes.AlreadyExists},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "team/snap"
+			var mu sync.Mutex
 			inventory := make(map[string]*ateapipb.Tag)
-			backend, _, adapter := newTagBackend(t, func(context.Context, any) (any, error) {
-				return nil, backendError(t, sent)
+			want := namedTag("snap", pending)
+			want.SourceActor.Name = "capture"
+			if tc.row != nil {
+				inventory[key] = tc.row
+				want = proto.CloneOf(tc.row)
+			}
+			backend, _, adapter := newTagBackend(t, func(_ context.Context, req any) (any, error) {
+				create, ok := req.(*ateapipb.CreateTagRequest)
+				if !ok {
+					return nil, status.Error(codes.Unimplemented, "unexpected RPC")
+				}
+				tag := create.GetTag()
+				metadata := tag.GetMetadata()
+				name := path.Join(metadata.GetAtespace(), metadata.GetName())
+				mu.Lock()
+				defer mu.Unlock()
+				if inventory[name] != nil {
+					return nil, backendError(t, codes.AlreadyExists)
+				}
+				row := completedTag(metadata.GetAtespace(), tag.GetSourceActor().GetName(), metadata.GetName())
+				row.Status.Snapshot.DurableSnapshot.State = pending
+				inventory[name] = row
+				return nil, backendError(t, codes.Internal)
 			})
-			tag, err := adapter.CreateTaskTag(context.Background(), "team", "task", "snap")
-			if tag != nil || status.Code(err) != sent {
-				t.Errorf("%v/%v: tag = %v, code = %v", state, sent, tag, status.Code(err))
+			tag, err := adapter.CreateTaskTag(context.Background(), "team", "capture", "snap")
+			if tag != nil || status.Code(err) != tc.code {
+				t.Errorf("tag = %v, code = %v, want %v", tag, status.Code(err), tc.code)
 			}
 			if got := backend.calls(); got != "CreateTag" {
-				t.Errorf("%v/%v: calls = %s, want one CreateTag", state, sent, got)
+				t.Errorf("calls = %s, want one CreateTag", got)
 			}
-			if !proto.Equal(inventory["snap"], before) {
-				t.Errorf("%v/%v: existing tag changed", state, sent)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(inventory) != 1 || !proto.Equal(inventory[key], want) {
+				t.Error("inventory must retain the expected tag")
 			}
-		}
+		})
 	}
 }
 
