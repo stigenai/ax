@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/ax/internal/controller"
@@ -664,6 +665,93 @@ func (f *failListTasksStore) ListTaskNamesByWorkspace(context.Context, string, s
 
 func (f *failListTasksStore) ListTaskNamesByGateway(context.Context, string, string, int64) ([]string, error) {
 	return nil, f.err
+}
+
+type pauseModelSaveStore struct {
+	store.Store
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *pauseModelSaveStore) SaveModel(ctx context.Context, model *v1alpha1.Model) error {
+	select {
+	case <-s.started:
+	default:
+		close(s.started)
+		<-s.release
+	}
+	return s.Store.SaveModel(ctx, model)
+}
+
+type modelTestLocker struct {
+	lock.Locker
+	held chan struct{}
+}
+
+func (l modelTestLocker) Lock(ctx context.Context, kind, atespace, name string) (context.Context, func(), error) {
+	if kind != "model" || atespace != "default" || name != "model" {
+		return nil, nil, fmt.Errorf("unexpected lock key: %s/%s/%s", kind, atespace, name)
+	}
+	l.held <- struct{}{}
+	return ctx, func() { <-l.held }, nil
+}
+
+func TestModelWritesSerialize(t *testing.T) {
+	manager := newTestTaskManager(substratetest.NewServer(t))
+	synctest.Test(t, func(t *testing.T) {
+		st := &pauseModelSaveStore{Store: memory.NewStore(), started: make(chan struct{}), release: make(chan struct{})}
+		locker := modelTestLocker{held: make(chan struct{}, 1)}
+		srv := server.NewServer(st, manager, server.Options{Locker: locker})
+		update := func() error {
+			_, err := srv.UpdateModel(t.Context(), &v1alpha1.UpdateModelRequest{
+				Model: &v1alpha1.Model{Metadata: &v1alpha1.ObjectMeta{Name: "model"}},
+			})
+			return err
+		}
+		updated, deleted := make(chan error, 1), make(chan error, 1)
+		go func() { updated <- update() }()
+		select {
+		case <-st.started:
+		case err := <-updated:
+			t.Fatalf("update ended before it reached SaveModel: %v", err)
+		}
+		go func() {
+			_, err := srv.DeleteModel(t.Context(), &v1alpha1.DeleteModelRequest{Atespace: "default", Name: "model"})
+			deleted <- err
+		}()
+		synctest.Wait()
+		if len(deleted) != 0 {
+			t.Error("delete finished before the update released the model")
+		}
+		close(st.release)
+		if err := <-updated; err != nil {
+			t.Errorf("UpdateModel: %v", err)
+		}
+		if err := <-deleted; err != nil {
+			t.Errorf("DeleteModel: %v", err)
+		}
+	})
+}
+
+func TestModelWritesLockError(t *testing.T) {
+	srv := server.NewServer(memory.NewStore(), newTestTaskManager(substratetest.NewServer(t)))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	t.Run("UpdateModel", func(t *testing.T) {
+		_, err := srv.UpdateModel(ctx, &v1alpha1.UpdateModelRequest{
+			Model: &v1alpha1.Model{Metadata: &v1alpha1.ObjectMeta{Name: "model"}},
+		})
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("UpdateModel = %v, want Aborted", err)
+		}
+	})
+	t.Run("DeleteModel", func(t *testing.T) {
+		_, err := srv.DeleteModel(ctx, &v1alpha1.DeleteModelRequest{Atespace: "default", Name: "model"})
+		if status.Code(err) != codes.Aborted {
+			t.Fatalf("DeleteModel = %v, want Aborted", err)
+		}
+	})
 }
 
 type failGetModelStore struct {
