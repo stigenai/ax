@@ -853,13 +853,19 @@ func (s *Server) UpdateModel(ctx context.Context, req *v1alpha1.UpdateModelReque
 		return nil, status.Error(codes.InvalidArgument, errs.ToAggregate().Error())
 	}
 	atespace := atespaceOrDefault(req.Model.GetMetadata().GetAtespace())
-	existing, err := s.store.GetModel(ctx, atespace, req.Model.GetMetadata().GetName())
+	modelName := req.Model.GetMetadata().GetName()
+	ctx, unlock, err := s.locker.Lock(ctx, "model", atespace, modelName)
+	if err != nil {
+		return nil, status.Errorf(codes.Aborted, "locking model %s/%s: %v", atespace, modelName, err)
+	}
+	defer unlock()
+
+	existing, err := s.store.GetModel(ctx, atespace, modelName)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, status.Errorf(codes.Internal, "getting model: %v", err)
 	}
 	req.Model.Metadata = defaultMetadata(req.Model.Metadata, existing.GetMetadata())
 
-	// A Model has no Substrate side effects to serialize, so it is not locked.
 	if err := s.store.SaveModel(ctx, req.Model); err != nil {
 		return nil, status.Errorf(codes.Internal, "saving model: %v", err)
 	}
@@ -872,6 +878,12 @@ func (s *Server) DeleteModel(ctx context.Context, req *v1alpha1.DeleteModelReque
 	}
 	atespace := atespaceOrDefault(req.Atespace)
 	modelName := req.Name
+
+	ctx, unlock, err := s.locker.Lock(ctx, "model", atespace, modelName)
+	if err != nil {
+		return nil, status.Errorf(codes.Aborted, "locking model %s/%s: %v", atespace, modelName, err)
+	}
+	defer unlock()
 
 	if err := s.store.DeleteModel(ctx, atespace, modelName); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
