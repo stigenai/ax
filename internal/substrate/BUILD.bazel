@@ -2,13 +2,18 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "substrate",
-    srcs = ["client.go"],
+    srcs = [
+        "client.go",
+        "tasktag.go",
+    ],
     importpath = "github.com/google/ax/internal/substrate",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/apivalidation",
         "//pkg/apis/v1alpha1",
         "@com_github_cenkalti_backoff_v5//:backoff",
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
+        "@io_k8s_apimachinery//pkg/api/validate/content",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials",
@@ -19,7 +24,10 @@ go_library(
 
 go_test(
     name = "substrate_test",
-    srcs = ["client_test.go"],
+    srcs = [
+        "client_test.go",
+        "tasktag_test.go",
+    ],
     embed = [":substrate"],
     deps = [
         "//pkg/apis/v1alpha1",
@@ -28,5 +36,6 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/known/timestamppb",
     ],
 )
