@@ -265,6 +265,7 @@ func TestTaskTagDurableSuspend(t *testing.T) {
 		{"other actor", func(a *ateapipb.Actor) { a.Metadata.Name = "other" }, codes.DataLoss},
 		{"no actor UID", func(a *ateapipb.Actor) { a.Metadata.Uid = "" }, codes.DataLoss},
 		{"running", func(a *ateapipb.Actor) { a.Status.State = ateapipb.ActorState_ACTOR_STATE_RUNNING }, codes.FailedPrecondition},
+		{"suspending", func(a *ateapipb.Actor) { a.Status.State = ateapipb.ActorState_ACTOR_STATE_SUSPENDING }, codes.FailedPrecondition},
 		{"no snapshot", func(a *ateapipb.Actor) { a.Status.Snapshots = nil }, codes.FailedPrecondition},
 		{"no template UID", func(a *ateapipb.Actor) { a.Status.Snapshots[0].ActorTemplateUid = "" }, codes.FailedPrecondition},
 		{"no URI", func(a *ateapipb.Actor) { a.Status.Snapshots[0].DurableSnapshot.Object = nil }, codes.FailedPrecondition},
