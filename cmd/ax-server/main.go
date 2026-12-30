@@ -30,6 +30,7 @@ import (
 
 	"github.com/google/ax/internal/apivalidation"
 	"github.com/google/ax/internal/controller"
+	"github.com/google/ax/internal/oidcauth"
 	"github.com/google/ax/internal/resources"
 	"github.com/google/ax/internal/server"
 	"github.com/google/ax/internal/store/postgres"
@@ -132,6 +133,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	verifier, err := oidcauth.Parse(os.Getenv("AX_OIDC_ISSUERS"))
+	if err != nil {
+		slog.Error("invalid AX_OIDC_ISSUERS", "error", err)
+		os.Exit(1)
+	}
+	var issuers []string
+	if verifier != nil {
+		issuers = verifier.Issuers()
+		go verifier.Warm()
+	}
+	slog.Info("caller auth", "static", authToken != "", "issuers", issuers)
+
 	tlsConfig, err := newTLSConfig(tlsCertFile, tlsKeyFile)
 	if err != nil {
 		slog.Error("invalid TLS flags", "error", err)
@@ -206,6 +219,7 @@ func main() {
 		MaxTaskCPUMillicores: maxCPUMillicores,
 		MaxTaskMemoryBytes:   maxMemoryBytes,
 		AuthToken:            authToken,
+		OIDC:                 verifier,
 	})
 
 	httpServer := &http.Server{

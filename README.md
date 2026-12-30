@@ -237,6 +237,37 @@ Set the same `AX_AUTH_TOKEN` for the `ax` CLI. The CLI sends it as
 `authorization: Bearer <token>`, and only over TLS (`https://`) or to a
 loopback address. For any other plaintext address, the CLI returns an error.
 
+#### OIDC tokens
+
+`ax-server` can also accept a JWT as the bearer token. Set `AX_OIDC_ISSUERS` to
+one YAML list of trusted issuers:
+
+```yaml
+- url: https://issuer.example
+  caFile: /etc/issuer-ca/ca.pem
+  audience: ax-server
+  subjects:
+    - system:serviceaccount:apps:caller
+```
+
+| Field | Required | Value |
+|---|---|---|
+| `url` | yes | The `iss` claim, exactly. An `https` URL with no user, query or fragment. |
+| `caFile` | yes | Absolute path of the PEM certificates that sign the issuer's certificate. They replace the system roots. |
+| `audience` | yes | The `aud` claim must contain it. |
+| `subjects` | yes | The full `sub` claims that can call. No wildcards and no prefix match. |
+| `discoveryTokenFile` | no | Absolute path of a bearer token that `ax-server` sends to fetch the discovery document and the keys. |
+
+- The issuer must sign a token with RS256 or ES256. The token must have an
+  `exp` claim.
+- Each listed subject has the same full access as `AX_AUTH_TOKEN`.
+- Authentication is on if `AX_AUTH_TOKEN` or `AX_OIDC_ISSUERS` is set.
+- A wrong `AX_OIDC_ISSUERS` value stops `ax-server` at startup. An issuer that is
+  down does not.
+- `ax-server` fetches one URL of an issuer at most one time in 10 seconds.
+- `ax-server` caches the keys until a token names an unknown key. A key that
+  the issuer removes stays trusted until then or until a restart.
+
 ## AX and Agent Substrate
 
 [Agent Substrate](https://github.com/agent-substrate/substrate) is the compute runtime layer AX relies on. It schedules actors onto workers, isolates them, and suspends, resumes and snapshots them. It also handles their networking, egress policies and credential injection.

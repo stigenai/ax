@@ -41,7 +41,12 @@ const testAuthToken = "test-auth-token-for-unit-tests-only"
 // streaming Watch RPC, which the AX API does not have.
 func startAuthServer(t *testing.T, token string) *grpc.ClientConn {
 	t.Helper()
-	srv := server.NewServer(memory.NewStore(), newTestTaskManager(substratetest.NewServer(t)), server.Options{AuthToken: token})
+	return serveAuth(t, server.Options{AuthToken: token})
+}
+
+func serveAuth(t *testing.T, opts server.Options) *grpc.ClientConn {
+	t.Helper()
+	srv := server.NewServer(memory.NewStore(), newTestTaskManager(substratetest.NewServer(t)), opts)
 	healthpb.RegisterHealthServer(srv.GRPCServer(), health.NewServer())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

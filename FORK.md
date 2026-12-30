@@ -407,6 +407,38 @@ Entries are in stack order, the same order as the commits.
 
 **Removal condition:** Remove the carry when upstream merges an equal change.
 
+## OIDC caller auth (AX_OIDC_ISSUERS)
+
+**Bead:** `ax-gh9.28` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**New files:**
+
+- `internal/oidcauth/oidcauth.go`
+- `internal/oidcauth/BUILD.bazel`
+
+**Upstream files edited:**
+
+- `MODULE.bazel`
+- `README.md`
+- `go.mod`
+- `go.sum`
+- `cmd/ax-server/BUILD.bazel`
+- `cmd/ax-server/main.go`
+- `internal/server/BUILD.bazel`
+- `internal/server/server.go`
+
+**Tests:**
+
+- `cmd/ax-server/main_test.go`
+- `internal/oidcauth/oidcauth_test.go`
+- `internal/server/oidc_test.go`
+
+**Notes:** `AX_OIDC_ISSUERS` lists trusted issuers, and ax-server accepts their JWTs beside `AX_AUTH_TOKEN`. An unlisted issuer causes no fetch. Off by default. Builds on the Bearer-token caller auth carry. New module: `github.com/coreos/go-oidc/v3`.
+
+**Reason:** One static token does not tell who calls.
+
+**Removal condition:** Remove the carry when upstream merges an equal change.
+
 ## ax ssh: one retry on a 421 from atenet-router
 
 **Bead:** `ax-ifv` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
