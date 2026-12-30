@@ -17,7 +17,20 @@
 set -o errexit -o nounset -o pipefail
 
 start=${1:?usage: check.sh START}
-bad=$(git log --reverse --no-merges --format='%h%x09%(trailers:key=Fork-Topic,valueonly,separator=%x2C)%x09%(trailers:key=Fork-Upstream,valueonly,separator=%x2C)%x09%s' "$start..HEAD" | awk -F'\t' '$2 == "" || $3 !~ /^(candidate|fork-only|test-only)$/')
+export LC_ALL=C
+
+trailer() {
+  git log -1 --format="%(trailers:key=$1,valueonly,separator=%x2C)" "$2"
+}
+
+bad=''
+commits=$(git rev-list --reverse --no-merges "$start..HEAD")
+for commit in $commits; do
+  topic=$(trailer Fork-Topic "$commit")
+  status=$(trailer Fork-Upstream "$commit")
+  [[ "$topic" =~ ^[a-z0-9][a-z0-9.-]*$ && "$status" =~ ^(candidate|fork-only|test-only)$ ]] ||
+    bad+=$(git log -1 --format='%h %s' "$commit")$'\n'
+done
 if [[ -n "$bad" ]]; then
   printf 'these commits need Fork-Topic and Fork-Upstream trailers:\n%s\n' "$bad" >&2
   exit 1
