@@ -268,11 +268,14 @@ one YAML list of trusted issuers:
 - A wrong `AX_OIDC_ISSUERS` value stops `ax-server` at startup. An issuer that is
   down does not.
 - `ax-server` fetches one URL of an issuer at most one time in 10 seconds.
-- `ax-server` caches the keys. It reads them again only when no cached key
-  verifies a token signature: a new key, or a bad signature with a known key.
-  Within the 10 seconds, it gets the last response again.
-- A key that the issuer removes stays trusted until a new read gets a key set
-  without that key, or until a restart. A failed read keeps the old keys.
+- `ax-server` reads the keys of an issuer again only when no cached key
+  verifies a token signature. A signature that a cached key verifies causes no
+  key read. There is no periodic refresh. A failed read keeps the old keys. A
+  response that `ax-server` replays within 10 seconds can return the old key
+  set. So a removed key can stay trusted with no time limit. The trust ends
+  only when a later read succeeds with a key set without that key, or when
+  `ax-server` restarts. To revoke a key now, remove it at the issuer, then
+  restart `ax-server`.
 
 ## AX and Agent Substrate
 

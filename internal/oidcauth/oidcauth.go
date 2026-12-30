@@ -204,10 +204,15 @@ func (i *issuer) discover() (*oidc.IDTokenVerifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	// ponytail: the key set reads the keys again only when no cached key
-	// verifies a signature, and a failed read keeps the old keys. So a removed
-	// key stays trusted until a read gets a key set without it, or until a
-	// restart. Add a periodic refresh if revocation must be faster.
+	// ax-server reads the keys of an issuer again only when no cached key
+	// verifies a token signature. A signature that a cached key verifies
+	// causes no key read. There is no periodic refresh. A failed read keeps
+	// the old keys. A response that ax-server replays within 10 seconds can
+	// return the old key set. So a removed key can stay trusted with no time
+	// limit. The trust ends only when a later read succeeds with a key set
+	// without that key, or when ax-server restarts. To revoke a key now,
+	// remove it at the issuer, then restart ax-server.
+	// ponytail: add a periodic refresh if revocation must be faster.
 	i.verifier = p.Verifier(&oidc.Config{
 		ClientID:             i.Audience,
 		SupportedSigningAlgs: []string{oidc.RS256, oidc.ES256},

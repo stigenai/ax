@@ -436,6 +436,8 @@ Entries are in stack order, the same order as the commits.
 
 **Notes:** `AX_OIDC_ISSUERS` lists trusted issuers, and ax-server accepts their JWTs beside `AX_AUTH_TOKEN`. An unlisted issuer causes no fetch. Off by default. Builds on the Bearer-token caller auth carry. New module: `github.com/coreos/go-oidc/v3`.
 
+**Key trust:** `ax-server` reads the keys of an issuer again only when no cached key verifies a token signature. A signature that a cached key verifies causes no key read. There is no periodic refresh. A failed read keeps the old keys. A response that `ax-server` replays within 10 seconds can return the old key set. So a removed key can stay trusted with no time limit. The trust ends only when a later read succeeds with a key set without that key, or when `ax-server` restarts. To revoke a key now, remove it at the issuer, then restart `ax-server`.
+
 **Reason:** One static token does not tell who calls.
 
 **Removal condition:** Remove the carry when upstream merges an equal change.
