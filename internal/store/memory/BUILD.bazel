@@ -19,6 +19,7 @@ go_test(
     name = "memory_test",
     srcs = [
         "export_test.go",
+        "operation_test.go",
         "store_test.go",
     ],
     embed = [":memory"],
