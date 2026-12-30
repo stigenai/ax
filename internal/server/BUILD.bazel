@@ -25,6 +25,7 @@ go_library(
         "@io_opentelemetry_go_otel_metric//:metric",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials",
         "@org_golang_google_grpc//metadata",
         "@org_golang_google_grpc//peer",
         "@org_golang_google_grpc//status",
@@ -38,6 +39,7 @@ go_test(
     name = "server_test",
     srcs = [
         "actor_status_test.go",
+        "auth_peer_test.go",
         "auth_test.go",
         "oidc_test.go",
         "orphans_test.go",
