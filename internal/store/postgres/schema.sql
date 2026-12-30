@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     saved_at timestamptz NOT NULL,
     PRIMARY KEY (atespace, name)
 );
+-- The claim of a task for a snapshot. NULL means free. This statement must stay
+-- before the task indexes: a later, stronger table lock in the same transaction
+-- can deadlock with a task write from another replica.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS snapshot_reservation jsonb;
 CREATE INDEX IF NOT EXISTS tasks_saved_at_idx ON tasks (saved_at DESC, atespace, name);
 CREATE INDEX IF NOT EXISTS tasks_atespace_saved_at_idx ON tasks (atespace, saved_at DESC, name);
 CREATE INDEX IF NOT EXISTS tasks_workspace_idx

@@ -348,6 +348,9 @@ func TestSnapshotReservation(t *testing.T) {
 		"template atespace": func(c *store.SnapshotReservation) { c.TemplateAtespace = "" },
 		"template name":     func(c *store.SnapshotReservation) { c.TemplateName = "" },
 		"template UID":      func(c *store.SnapshotReservation) { c.TemplateUID = "" },
+		// Both stores permit the same identities.
+		"valid UTF-8": func(c *store.SnapshotReservation) { c.TagName = "tag\xff" },
+		"NUL":         func(c *store.SnapshotReservation) { c.OperationID = "op\x00id" },
 	}
 	for field, clear := range omit {
 		c := claim("default", "task", "uid-1", "op")
@@ -377,11 +380,15 @@ func TestSnapshotReservation(t *testing.T) {
 
 	first := claim("default", "task", "uid-1", "op-1")
 	first.Phase = "caller value"
+	// Each permitted identity returns with the same bytes.
+	first.OperationID, first.TagName = "op <&>\"\\\u2028\x01", "tag é 😀 \ufffd"
 	input := first
 	if err := r.ReserveSnapshot(ctx, input); err != nil {
 		t.Fatal(err)
 	}
 	input.TagName = "changed input"
+	assertNoClaim(t, r, "default\x00", "task")
+	assertNoClaim(t, r, "default", "task\xff")
 	got, err := r.GetSnapshotReservation(ctx, "", "task")
 	if err != nil {
 		t.Fatal(err)
@@ -535,6 +542,10 @@ func TestSnapshotReservationRelease(t *testing.T) {
 		"no name":         {"default", "", "uid-1", "op-1", nil},
 		"no UID":          {"default", "task", "", "op-1", nil},
 		"no operation ID": {"default", "task", "uid-1", "", nil},
+		"NUL atespace":    {"default\x00", "task", "uid-1", "op-1", nil},
+		"NUL name":        {"default", "task\x00", "uid-1", "op-1", nil},
+		"NUL UID":         {"default", "task", "uid\x00", "op-1", nil},
+		"bad operation":   {"default", "task", "uid-1", "op\xff", nil},
 		"other atespace":  {"other", "task", "uid-1", "op-1", store.ErrNotFound},
 		"other name":      {"default", "absent", "uid-1", "op-1", store.ErrNotFound},
 		"wrong UID":       {"default", "task", "uid-2", "op-1", store.ErrTaskConflict},

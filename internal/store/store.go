@@ -17,6 +17,8 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/google/ax/pkg/apis/v1alpha1"
 )
@@ -47,12 +49,31 @@ type SnapshotReservation struct {
 	Phase string
 }
 
+// Complete reports whether r has a permitted value in each identity field.
+func (r SnapshotReservation) Complete() bool {
+	return ValidIdentity(r.Atespace, r.TaskName, r.TaskUID, r.OperationID, r.TagName,
+		r.ActorUID, r.TemplateAtespace, r.TemplateName, r.TemplateUID)
+}
+
+// ValidIdentity reports whether each value can identify a reservation: not
+// empty, in UTF-8 and without NUL. PostgreSQL cannot keep other values, so no
+// store accepts them.
+func ValidIdentity(values ...string) bool {
+	for _, v := range values {
+		if v == "" || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 // SnapshotReserver reserves tasks for snapshots. While a task has a
 // reservation, SaveTask, UpdateTaskStatus and DeleteTask of that task return
 // ErrTaskConflict.
 type SnapshotReserver interface {
 	// ReserveSnapshot claims a live task. The caller must set all fields
-	// except Phase, with a new OperationID for each attempt. It returns
+	// except Phase, with a new OperationID for each attempt. Each value must
+	// pass ValidIdentity. It returns
 	// ErrNotFound if the task does not exist. It returns ErrTaskConflict if the
 	// UID does not agree, the task is in deletion or the task has a claim.
 	ReserveSnapshot(ctx context.Context, r SnapshotReservation) error
