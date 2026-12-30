@@ -56,9 +56,21 @@ expect reject 'duplicate topic' 'Fork-Topic: ax-cyt\nFork-Topic: ax-brx\nFork-Up
 expect reject 'invalid topic' 'Fork-Topic: AX-cyt\nFork-Upstream: candidate'
 expect reject 'embedded topic tab' 'Fork-Topic: ax\tcyt\nFork-Upstream: candidate'
 expect reject 'folded topic' 'Fork-Topic: ax-cyt\n continuation\nFork-Upstream: candidate'
+bad=$(git rev-parse --short HEAD)
 git commit -q --allow-empty -m Subject -m "$(printf 'Fork-Topic: ax-cyt\nFork-Upstream: candidate')"
-if bash "$root/hack/fork/check.sh" "$base" >/dev/null 2>&1; then
+if out=$(bash "$root/hack/fork/check.sh" "$base" 2>&1) || [[ "$out" != *"$bad Subject"* ]]; then
   printf 'FAIL: invalid ancestor\n'
+  failed=1
+fi
+if bash "$root/hack/fork/check.sh" refs/heads/unknown-start >/dev/null 2>&1; then
+  printf 'FAIL: unknown start reference\n'
+  failed=1
+fi
+expect accept 'merge parent' 'Fork-Topic: ax-cyt\nFork-Upstream: candidate'
+merge=$(git commit-tree 'HEAD^{tree}' -p HEAD -p "$base" -m Merge)
+git update-ref HEAD "$merge"
+if ! bash "$root/hack/fork/check.sh" "$base"; then
+  printf 'FAIL: merge without trailers\n'
   failed=1
 fi
 [[ "$failed" -eq 0 ]] && printf 'PASS\n'
