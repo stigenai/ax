@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/internal/store/storetest"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestTaskOperations(t *testing.T) {
@@ -208,5 +209,25 @@ func TestTaskOperationFailure(t *testing.T) {
 	}
 	if len(listed(t, s)) != 1 {
 		t.Error("the task is gone")
+	}
+}
+
+func TestTaskOperationSaveMarshalFailure(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t, Options{})
+	original := snapshotTask("default", "task", "uid-1")
+	saveTasks(t, s, original)
+	op := taskOperation("op")
+	if err := s.BeginTaskOperation(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	invalid := snapshotTask("default", "task", "uid-1")
+	invalid.Kind = "\xff"
+	if err := s.SaveTask(store.WithTaskOperation(ctx, op), invalid); err == nil || !strings.Contains(err.Error(), "marshaling task:") {
+		t.Errorf("SaveTask = %v; want a marshal error", err)
+	}
+	got, err := s.GetTask(ctx, "", "task")
+	if err != nil || !proto.Equal(got, original) {
+		t.Errorf("GetTask = %v, %v; want %v", got, err, original)
 	}
 }
