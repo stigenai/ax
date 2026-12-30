@@ -230,8 +230,8 @@ ax --context=dev-cluster get tasks
 ### Caller authentication
 
 `ax-server` can require a bearer token on every gRPC call. Set `AX_AUTH_TOKEN`
-on `ax-server` to a value of 32 bytes or more. If it is unset, authentication is
-off, which is the default. `/healthz` stays open.
+on `ax-server` to a value of 32 bytes or more. If it and `AX_OIDC_ISSUERS` are
+unset, authentication is off, which is the default. `/healthz` stays open.
 
 Set the same `AX_AUTH_TOKEN` for the `ax` CLI. The CLI sends it as
 `authorization: Bearer <token>`, and only over TLS (`https://`) or to a

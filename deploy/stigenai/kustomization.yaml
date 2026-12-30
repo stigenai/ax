@@ -80,8 +80,9 @@ patches:
                     value: workload=ax
                   # Caller auth. Every gRPC call needs
                   # "authorization: Bearer <token>" (32 bytes or more). The
-                  # Secret is mandatory: with no token the server runs with
-                  # auth off, and tasks can reach it (ax-server-from-egress).
+                  # Secret is mandatory: with no token and no
+                  # AX_OIDC_ISSUERS the server runs with auth off, and tasks
+                  # can reach it (ax-server-from-egress).
                   - name: AX_AUTH_TOKEN
                     valueFrom:
                       secretKeyRef:
