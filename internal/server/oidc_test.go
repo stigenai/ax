@@ -144,6 +144,17 @@ func TestOIDCStream(t *testing.T) {
 	}
 }
 
+// A static-only server has no verifier. A JWT must get a refusal from it.
+func TestOIDCOffRefusesJWT(t *testing.T) {
+	_, _, sign := newOIDC(t)
+	client := v1alpha1.NewAXClient(startAuthServer(t, testAuthToken))
+	ctx, cancel := context.WithTimeout(withAuth(context.Background(), "Bearer "+sign(testOIDCSubject, time.Minute)), 5*time.Second)
+	defer cancel()
+	if _, err := client.ListTasks(ctx, &v1alpha1.ListTasksRequest{}); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("ListTasks() error = %v, want Unauthenticated", err)
+	}
+}
+
 func TestOIDCHealthzOpen(t *testing.T) {
 	for mode, m := range oidcModes(t) {
 		srv := server.NewServer(memory.NewStore(), newTestTaskManager(substratetest.NewServer(t)), m.opts)
