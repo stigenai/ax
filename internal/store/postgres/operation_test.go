@@ -183,25 +183,59 @@ func TestTaskOperationFailure(t *testing.T) {
 			"reserve":   s.ReserveSnapshot(ctx, claim("default", "task", "uid-1", "op")),
 		}
 	}
-	fail := func(t *testing.T, statement, undo string) {
+	fail := func(t *testing.T, statement, undo, want string) {
 		inject(t, s, statement, undo)
 		for name, err := range calls() {
-			if err == nil || errors.Is(err, store.ErrTaskConflict) || errors.Is(err, store.ErrNotFound) {
-				t.Errorf("%s = %v; want a database error", name, err)
+			expected := want
+			if name == "finish" && want == "getting task operations:" {
+				expected = "finishing task operation:"
+			}
+			if err == nil || !strings.Contains(err.Error(), expected) {
+				t.Errorf("%s = %v; want %q", name, err, expected)
 			}
 		}
 	}
 	t.Run("tasks", func(t *testing.T) {
-		fail(t, `ALTER TABLE tasks RENAME snapshot_reservation TO gone`, `ALTER TABLE tasks RENAME gone TO snapshot_reservation`)
+		fail(t, `ALTER TABLE tasks RENAME snapshot_reservation TO gone`, `ALTER TABLE tasks RENAME gone TO snapshot_reservation`, "getting task:")
 	})
 	t.Run("operations", func(t *testing.T) {
-		fail(t, `ALTER TABLE task_operations RENAME name TO gone`, `ALTER TABLE task_operations RENAME gone TO name`)
+		fail(t, `ALTER TABLE task_operations RENAME name TO gone`, `ALTER TABLE task_operations RENAME gone TO name`, "getting task operations:")
 	})
-	t.Run("insert", func(t *testing.T) {
-		inject(t, s, `ALTER TABLE task_operations ADD CONSTRAINT no_next CHECK (token <> 'next')`,
-			`ALTER TABLE task_operations DROP CONSTRAINT no_next`)
-		if err := s.BeginTaskOperation(ctx, taskOperation("next")); err == nil || errors.Is(err, store.ErrTaskConflict) {
-			t.Errorf("begin = %v; want a database error", err)
+	for _, tc := range []struct {
+		name, ddl, undo, want string
+		call                  func() error
+	}{
+		{"insert", `ALTER TABLE task_operations ADD CONSTRAINT reject_insert CHECK (token <> 'next')`,
+			`ALTER TABLE task_operations DROP CONSTRAINT reject_insert`, "saving task operation:",
+			func() error { return s.BeginTaskOperation(ctx, taskOperation("next")) }},
+		{"dispatch", `ALTER TABLE task_operations ADD CONSTRAINT reject_dispatch CHECK (phase <> 'dispatched')`,
+			`ALTER TABLE task_operations DROP CONSTRAINT reject_dispatch`, "dispatching task operation:",
+			func() error { return s.DispatchTaskOperation(ctx, op) }},
+		{"save", `ALTER TABLE tasks ADD CONSTRAINT reject_save CHECK (name <> 'task') NOT VALID`,
+			`ALTER TABLE tasks DROP CONSTRAINT reject_save`, "saving task:",
+			func() error {
+				return s.SaveTask(store.WithTaskOperation(ctx, op), snapshotTask("default", "task", "uid-1"))
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inject(t, s, tc.ddl, tc.undo)
+			if err := tc.call(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %v; want %q", err, tc.want)
+			}
+		})
+	}
+	t.Run("delete", func(t *testing.T) {
+		inject(t, s, `CREATE FUNCTION reject_delete() RETURNS trigger LANGUAGE plpgsql
+			AS $$ BEGIN RAISE EXCEPTION 'delete rejected'; END; $$`,
+			`DROP FUNCTION reject_delete()`)
+		inject(t, s, `CREATE TRIGGER reject_delete BEFORE DELETE ON task_operations
+			FOR EACH ROW EXECUTE FUNCTION reject_delete()`,
+			`DROP TRIGGER reject_delete ON task_operations`)
+		if err := s.BeginTaskOperation(ctx, taskOperation("next")); err == nil || !strings.Contains(err.Error(), "removing admitted task operations:") {
+			t.Errorf("Begin = %v; want removal error", err)
+		}
+		if err := s.FinishTaskOperation(ctx, op); err == nil || !strings.Contains(err.Error(), "finishing task operation:") {
+			t.Errorf("Finish = %v; want finish error", err)
 		}
 	})
 	if got := operationRows(t, s); got != "op/admitted/true" {
@@ -209,6 +243,19 @@ func TestTaskOperationFailure(t *testing.T) {
 	}
 	if len(listed(t, s)) != 1 {
 		t.Error("the task is gone")
+	}
+	if err := s.DispatchTaskOperation(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("supersede", func(t *testing.T) {
+		inject(t, s, `ALTER TABLE task_operations ADD CONSTRAINT reject_supersede CHECK (current)`,
+			`ALTER TABLE task_operations DROP CONSTRAINT reject_supersede`)
+		if err := s.BeginTaskOperation(ctx, taskOperation("next")); err == nil || !strings.Contains(err.Error(), "superseding task operation:") {
+			t.Errorf("Begin = %v; want supersede error", err)
+		}
+	})
+	if got := operationRows(t, s); got != "op/dispatched/true" {
+		t.Errorf("rows = %q; want no change after dispatch", got)
 	}
 }
 
