@@ -237,6 +237,9 @@ Set the same `AX_AUTH_TOKEN` for the `ax` CLI. The CLI sends it as
 `authorization: Bearer <token>`, and only over TLS (`https://`) or to a
 loopback address. For any other plaintext address, the CLI returns an error.
 
+To use a token that rotates, set `AX_AUTH_TOKEN_FILE` to the path of a file
+that holds it. The CLI reads the file on each call. Do not set both variables.
+
 #### OIDC tokens
 
 `ax-server` can also accept a JWT as the bearer token. Set `AX_OIDC_ISSUERS` to

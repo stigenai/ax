@@ -399,9 +399,10 @@ Entries are in stack order, the same order as the commits.
 
 - `client/auth_test.go`
 - `cmd/ax-server/main_test.go`
+- `cmd/ax/main_test.go`
 - `internal/server/auth_test.go`
 
-**Notes:** With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. Off by default. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
+**Notes:** `AX_AUTH_TOKEN_FILE` (`client.Options.AuthTokenFile`, bead `ax-gh9.28`) reads the token on each call. With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. Off by default. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
 
 **Reason:** Upstream ax-server accepts every caller.
 

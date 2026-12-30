@@ -35,10 +35,51 @@ import (
 	"github.com/google/ax/internal/store/memory"
 	"github.com/google/ax/internal/substrate/substratetest"
 	"github.com/google/ax/pkg/apis/v1alpha1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
+
+func TestGetAXClientAuthEnv(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan []string, 1)
+	srv := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		got <- md.Get("authorization")
+		return next(ctx, req)
+	}))
+	v1alpha1.RegisterAXServer(srv, v1alpha1.UnimplementedAXServer{})
+	t.Cleanup(srv.Stop)
+	go func() { _ = srv.Serve(lis) }()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ token, file, want string }{
+		{token: " from-env\n", want: "Bearer from-env"},
+		{file: tokenFile, want: "Bearer from-file"},
+	} {
+		t.Setenv("AX_AUTH_TOKEN", tc.token)
+		t.Setenv("AX_AUTH_TOKEN_FILE", tc.file)
+		client, conn, err := getAXClient(lis.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = client.GetModel(ctx, &v1alpha1.GetModelRequest{}) // the stub is unimplemented
+		cancel()
+		_ = conn.Close()
+		if h := <-got; !reflect.DeepEqual(h, []string{tc.want}) {
+			t.Errorf("authorization = %v, want %q", h, tc.want)
+		}
+	}
+}
 
 func TestApplyAtespace(t *testing.T) {
 	// Exercise flag parsing and dispatch as well as the resource RPCs.
