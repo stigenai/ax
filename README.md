@@ -271,8 +271,8 @@ one YAML list of trusted issuers:
 - `ax-server` caches the keys. It reads them again only when no cached key
   verifies a token signature: a new key, or a bad signature with a known key.
   Within the 10 seconds, it gets the last response again.
-- A key that the issuer removes stays trusted until that new read or until a
-  restart.
+- A key that the issuer removes stays trusted until a new read gets a key set
+  without that key, or until a restart. A failed read keeps the old keys.
 
 ## AX and Agent Substrate
 

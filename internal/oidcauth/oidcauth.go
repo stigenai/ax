@@ -205,8 +205,9 @@ func (i *issuer) discover() (*oidc.IDTokenVerifier, error) {
 		return nil, err
 	}
 	// ponytail: the key set reads the keys again only when no cached key
-	// verifies a signature, so a removed key stays trusted until then or until
-	// a restart. Add a periodic refresh if revocation must be faster.
+	// verifies a signature, and a failed read keeps the old keys. So a removed
+	// key stays trusted until a read gets a key set without it, or until a
+	// restart. Add a periodic refresh if revocation must be faster.
 	i.verifier = p.Verifier(&oidc.Config{
 		ClientID:             i.Audience,
 		SupportedSigningAlgs: []string{oidc.RS256, oidc.ES256},
