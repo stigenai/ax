@@ -29,6 +29,7 @@ import (
 	"github.com/google/ax/internal/apivalidation"
 	"github.com/google/ax/internal/controller"
 	"github.com/google/ax/internal/lock"
+	"github.com/google/ax/internal/oidcauth"
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/internal/substrate"
 	"github.com/google/ax/internal/telemetry"
@@ -62,8 +63,12 @@ type Options struct {
 	MaxTaskMemoryBytes   int64
 	// AuthToken is the bearer token every gRPC call must carry, as
 	// "authorization: Bearer <token>". Empty, the default, turns caller
-	// authentication off. /healthz is plain HTTP and stays open.
+	// authentication off, unless OIDC is set. /healthz is plain HTTP and stays
+	// open.
 	AuthToken string
+	// OIDC, when set, also accepts a JWT of a listed issuer and subject as the
+	// bearer token.
+	OIDC *oidcauth.Verifier
 }
 
 // Server provides the gRPC API for AX.
@@ -80,6 +85,7 @@ type Server struct {
 
 	maxTaskCPUMillicores, maxTaskMemoryBytes int64
 	authToken                                string
+	oidc                                     *oidcauth.Verifier
 }
 
 // NewServer creates a new AX API server.
@@ -113,6 +119,7 @@ func NewServer(s store.Store, taskManager *controller.TaskManager, opts ...Optio
 		maxTaskCPUMillicores: opt.MaxTaskCPUMillicores,
 		maxTaskMemoryBytes:   opt.MaxTaskMemoryBytes,
 		authToken:            opt.AuthToken,
+		oidc:                 opt.OIDC,
 	}
 	srv.grpcServer = grpc.NewServer(
 		grpc.StatsHandler(telemetry.ServerStatsHandler(func() map[string]grpc.ServiceInfo {
@@ -126,22 +133,42 @@ func NewServer(s store.Store, taskManager *controller.TaskManager, opts ...Optio
 }
 
 // authorize lets a call pass only if it has exactly one authorization value
-// and that value is "Bearer " plus the configured token. It does nothing when
-// no token is configured.
+// and that value is "Bearer " plus the configured token or a JWT that OIDC
+// accepts. It does nothing when neither is configured.
 func (s *Server) authorize(ctx context.Context, method string) error {
-	if s.authToken == "" {
+	if s.authToken == "" && s.oidc == nil {
 		return nil
 	}
+	reason, subject := "malformed", ""
 	md, _ := metadata.FromIncomingContext(ctx)
-	if v := md.Get("authorization"); len(v) == 1 &&
-		subtle.ConstantTimeCompare([]byte(v[0]), []byte("Bearer "+s.authToken)) == 1 {
-		return nil
+	if v := md.Get("authorization"); len(v) == 1 {
+		if s.authToken != "" && subtle.ConstantTimeCompare([]byte(v[0]), []byte("Bearer "+s.authToken)) == 1 {
+			return nil
+		}
+		if token, ok := strings.CutPrefix(v[0], "Bearer "); ok {
+			reason = "invalid"
+			if s.oidc != nil {
+				id, err := s.oidc.Verify(ctx, token)
+				if err == nil {
+					slog.Info("authenticated call", "method", method, "issuer", id.Issuer, "subject", id.Subject)
+					return nil
+				}
+				var refused *oidcauth.Error
+				if errors.As(err, &refused) {
+					reason, subject = refused.Reason, refused.Subject
+				}
+			}
+		}
 	}
 	var peerAddr string
 	if p, ok := peer.FromContext(ctx); ok {
 		peerAddr = p.Addr.String()
 	}
-	slog.Info("rejected unauthenticated call", "method", method, "peer", peerAddr)
+	attrs := []any{"method", method, "peer", peerAddr, "reason", reason}
+	if subject != "" {
+		attrs = append(attrs, "subject", subject)
+	}
+	slog.Info("rejected unauthenticated call", attrs...)
 	return status.Error(codes.Unauthenticated, "missing or invalid credentials")
 }
 

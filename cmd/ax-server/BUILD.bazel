@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//internal/apivalidation",
         "//internal/controller",
+        "//internal/oidcauth",
         "//internal/resources",
         "//internal/server",
         "//internal/store/postgres",
