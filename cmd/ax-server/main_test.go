@@ -15,9 +15,55 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// TestMainRequireAuth runs main in a child process. With --require-auth and no
+// caller auth method, main stops before it opens the store. "opening store" in
+// the output shows that main passed the auth checks.
+func TestMainRequireAuth(t *testing.T) {
+	if args, ok := os.LookupEnv("AX_TEST_MAIN_ARGS"); ok {
+		os.Args = append(os.Args[:1], strings.Fields(args)...)
+		main()
+		return
+	}
+	const token = "test-auth-token-for-unit-tests-only"
+	const unset = "(unset)"
+	const refused = "--require-auth needs AX_AUTH_TOKEN"
+	for _, tt := range []struct{ name, args, token, want, not string }{
+		{"unset token", "--require-auth", unset, refused, "starting ax-server"},
+		{"empty token", "--require-auth", "", refused, "starting ax-server"},
+		{"whitespace token", "--require-auth", "   ", "invalid AX_AUTH_TOKEN", "starting ax-server"},
+		{"short token", "--require-auth", token[:minAuthTokenLen-1], "invalid AX_AUTH_TOKEN", "starting ax-server"},
+		{"valid token", "--require-auth", token, "opening store", "--require-auth"},
+		{"no flag", "", "", "opening store", "--require-auth"},
+		{"flag off", "--require-auth=false", "", "opening store", "--require-auth"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestMainRequireAuth$")
+			env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "AX_AUTH_TOKEN=") })
+			if tt.token != unset {
+				env = append(env, "AX_AUTH_TOKEN="+tt.token)
+			}
+			cmd.Env = append(env, "AX_TEST_MAIN_ARGS="+tt.args,
+				"AX_STORE=postgres://ax@127.0.0.1:1/ax?sslmode=disable",
+				"AX_RUNNER_VOLUME_IMAGE=example.com/ax@sha256:"+strings.Repeat("0", 64))
+			out, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Errorf("exit = %v, want 1", err)
+			}
+			if !strings.Contains(string(out), tt.want) || strings.Contains(string(out), tt.not) {
+				t.Errorf("output = %s, want %q and not %q", out, tt.want, tt.not)
+			}
+		})
+	}
+}
 
 func TestResolveAuthToken(t *testing.T) {
 	const token = "test-auth-token-for-unit-tests-only"
