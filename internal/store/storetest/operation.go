@@ -195,6 +195,17 @@ func TaskOperations(t *testing.T, open func(t *testing.T) (a, b Backend)) {
 		conflict(t, "SaveTask with a new UID", s.SaveTask(store.WithTaskOperation(ctx, resume), task("task", "new")))
 		must(t, s.SaveTask(ctx, task("other", "uid")))
 		conflict(t, "SaveTask of another name", s.SaveTask(store.WithTaskOperation(ctx, resume), task("other", "uid")))
+		foreign := task("task", "uid")
+		foreign.Metadata.Atespace = "foreign"
+		must(t, other.SaveTask(ctx, foreign))
+		replacement := proto.CloneOf(foreign)
+		replacement.Status = &v1alpha1.TaskStatus{Actor: "changed"}
+		conflict(t, "SaveTask in another atespace", other.SaveTask(store.WithTaskOperation(ctx, resume), replacement))
+		got, err := other.GetTask(ctx, "foreign", "task")
+		must(t, err)
+		if !proto.Equal(got, foreign) {
+			t.Errorf("foreign task = %v; want %v", got, foreign)
+		}
 		must(t, other.BeginTaskOperation(ctx, remove))
 		deleting := task("task", "uid")
 		deleting.Metadata.DeleteTime = timestamppb.Now()
