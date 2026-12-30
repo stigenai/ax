@@ -24,6 +24,23 @@ CREATE INDEX IF NOT EXISTS tasks_gateway_idx
     ON tasks (atespace, (data #>> '{spec,gateway,name}'), saved_at DESC, name)
     WHERE (data #>> '{spec,gateway,name}') IS NOT NULL;
 
+-- One row for each ordinary operation on a task name that is not proven complete.
+-- There is no foreign key: a row exists before a create and after a delete. All
+-- code uses the tasks table before this one, so a schema start cannot deadlock
+-- with a task write.
+CREATE TABLE IF NOT EXISTS task_operations (
+    atespace   text        NOT NULL,
+    name       text        NOT NULL,
+    token      text        NOT NULL,
+    absent     boolean     NOT NULL,
+    task_uid   text        NOT NULL,
+    phase      text        NOT NULL CHECK (phase IN ('admitted', 'dispatched')),
+    current    boolean     NOT NULL,
+    started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (atespace, name, token)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS task_operations_current_idx ON task_operations (atespace, name) WHERE current;
+
 CREATE TABLE IF NOT EXISTS workspaces (
     atespace text        NOT NULL,
     name     text        NOT NULL,
