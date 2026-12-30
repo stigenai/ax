@@ -18,6 +18,7 @@ set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$root/.scratch"
+# ponytail: Keep each fixture for inspection. Add cleanup if repeated runs fill the scratch directory.
 tmp=$(mktemp -d "$root/.scratch/fork-check.XXXXXXXX")
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
@@ -30,7 +31,7 @@ failed=0
 
 expect() {
   local want=$1 name=$2 commit out
-  commit=$(printf 'Subject\n\n%b\n' "$3" | git commit-tree HEAD^{tree} -p "$base")
+  commit=$(printf 'Subject\n\n%b\n' "$3" | git commit-tree 'HEAD^{tree}' -p "$base")
   git update-ref HEAD "$commit"
   if out=$(bash "$root/hack/fork/check.sh" "$base" 2>&1); then
     [[ "$want" == accept ]] && return
@@ -49,9 +50,11 @@ expect reject 'missing status' 'Fork-Topic: ax-cyt'
 expect reject 'missing topic' 'Fork-Upstream: candidate'
 expect reject 'split trailers' 'Fork-Topic: ax-cyt\n\nFork-Upstream: candidate'
 expect reject 'unknown status' 'Fork-Topic: ax-cyt\nFork-Upstream: later'
+expect reject 'extra status text' 'Fork-Topic: ax-cyt\nFork-Upstream: candidate extra'
 expect reject 'duplicate status' 'Fork-Topic: ax-cyt\nFork-Upstream: candidate\nFork-Upstream: fork-only'
 expect reject 'duplicate topic' 'Fork-Topic: ax-cyt\nFork-Topic: ax-brx\nFork-Upstream: candidate'
 expect reject 'invalid topic' 'Fork-Topic: AX-cyt\nFork-Upstream: candidate'
+expect reject 'embedded topic tab' 'Fork-Topic: ax\tcyt\nFork-Upstream: candidate'
 expect reject 'folded topic' 'Fork-Topic: ax-cyt\n continuation\nFork-Upstream: candidate'
 git commit -q --allow-empty -m Subject -m "$(printf 'Fork-Topic: ax-cyt\nFork-Upstream: candidate')"
 if bash "$root/hack/fork/check.sh" "$base" >/dev/null 2>&1; then
