@@ -54,6 +54,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Test the fork trailer check
+        run: hack/fork/check_test.sh
+
       - name: Check fork trailers
         run: hack/fork/fork.sh check
 

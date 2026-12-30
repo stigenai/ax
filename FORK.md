@@ -33,7 +33,9 @@ We keep our changes as a **patch stack**. The stack is one upstream release tag,
    | `fork-only` | stigenai-specific: our fleet, our deploy, our product. |
    | `test-only` | A test that guards upstream behavior we depend on. |
 
-   The value of `Fork-Topic` is the bead of the carry. Each carry below names its bead.
+   Use each trailer once. Use one bead ID for `Fork-Topic`.
+   Start the ID with a lowercase letter or digit. Use only lowercase letters, digits, dots, and hyphens.
+   Each carry below names its bead.
 3. Keep the commits of one topic together in the stack.
 4. Add new files when you can. Change an upstream file only when you must. A new file cannot cause a conflict on a rebase.
 5. Do not merge upstream into `stigenai/deploy`. Rebase the stack onto a new tag.
@@ -113,6 +115,8 @@ Entries are in stack order, the same order as the commits.
 
 - `.github/workflows/upstream-sync.yml` (on `main`)
 - `hack/fork/fork.sh`
+- `hack/fork/check.sh`
+- `hack/fork/check_test.sh`
 - `.specify/.gitignore`
 - `.specify/init-options.json`
 - `.specify/integration.json`
@@ -137,7 +141,7 @@ Entries are in stack order, the same order as the commits.
 
 **Tests:**
 
-- none
+- `hack/fork/check_test.sh`
 
 **Reason:** The fork rules, the carry list and the weekly trial rebase exist only for the fork.
 
