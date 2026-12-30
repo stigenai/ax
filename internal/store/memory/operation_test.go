@@ -26,6 +26,28 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+func TestTaskOperationRejectsReplacement(t *testing.T) {
+	ctx := context.Background()
+	s := memory.NewStore()
+	task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "task", Uid: "original"}}
+	if err := s.SaveTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	op := store.TaskOperation{Atespace: "default", TaskName: "task", TaskUID: "original", Token: "owner"}
+	if err := s.BeginTaskOperation(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	s.ReplaceTaskForTest("default", "task", &v1alpha1.Task{
+		Metadata: &v1alpha1.ObjectMeta{Name: "task", Uid: "replacement"},
+	})
+	if err := s.DispatchTaskOperation(ctx, op); !errors.Is(err, store.ErrTaskConflict) {
+		t.Errorf("dispatch after replacement: %v", err)
+	}
+	if err := s.SaveTask(store.WithTaskOperation(ctx, op), task); !errors.Is(err, store.ErrTaskConflict) {
+		t.Errorf("save after replacement: %v", err)
+	}
+}
+
 func TestTaskOperationBegin(t *testing.T) {
 	ctx := context.Background()
 	s := memory.NewStore()

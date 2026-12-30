@@ -14,6 +14,14 @@
 
 package memory
 
+import "github.com/google/ax/pkg/apis/v1alpha1"
+
+func (s *MemoryStore) ReplaceTaskForTest(atespace, name string, task *v1alpha1.Task) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tasks[taskKey(atespace, name)] = task
+}
+
 // SetSnapshotPhase changes the phase of a claim. Production code has no setter:
 // only reserved exists now.
 func (s *MemoryStore) SetSnapshotPhase(atespace, name, phase string) {
