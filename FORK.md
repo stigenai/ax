@@ -18,7 +18,9 @@ We keep our changes as a **patch stack**. The stack is one upstream release tag,
 ## Rules for fork commits
 
 1. Each commit is one change with its tests. Put a Go test in the package that it tests. Put the test in the same commit as the change.
-2. Each commit has two trailers. `hack/fork/fork.sh check` fails without them.
+2. Each fork commit must have two trailers. Deploy CI runs `hack/fork/fork.sh check`.
+   The check skips merge commits and accepts commit `62e6843` and its ancestors as legacy history.
+   If HEAD does not descend from that commit, the check starts at the upstream tag from `fork.sh base`.
 
    ```text
    Fork-Topic: ax-cyt
@@ -98,6 +100,8 @@ After each rebase, the tests of each entry MUST pass.
 Entries are in stack order, the same order as the commits.
 
 ## Fork process files (constitution, FORK.md, fork.sh, upstream-sync workflow)
+
+`ax-flulob` adds the trailer check to `.github/workflows/deploy-ci.yml` with the legacy cutoff in rule 2.
 
 **Bead:** `ax-9e2` · **Branch:** `stigenai/deploy` · **Upstream status:** `fork-only`
 
