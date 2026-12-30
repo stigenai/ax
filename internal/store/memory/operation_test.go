@@ -22,9 +22,17 @@ import (
 
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/internal/store/memory"
+	"github.com/google/ax/internal/store/storetest"
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+func TestTaskOperations(t *testing.T) {
+	storetest.TaskOperations(t, func(*testing.T) (storetest.Backend, storetest.Backend) {
+		s := memory.NewStore()
+		return s, s
+	})
+}
 
 func TestTaskOperationCanceled(t *testing.T) {
 	ctx := context.Background()
@@ -71,6 +79,14 @@ func TestTaskOperationRejectsReplacement(t *testing.T) {
 	s.ReplaceTaskForTest("default", "task", &v1alpha1.Task{
 		Metadata: &v1alpha1.ObjectMeta{Name: "task", Uid: "replacement"},
 	})
+	changed := op
+	changed.TaskUID = "replacement"
+	if err := s.DispatchTaskOperation(ctx, changed); !errors.Is(err, store.ErrTaskConflict) {
+		t.Errorf("dispatch with the replacement UID: %v", err)
+	}
+	if err := s.DeleteTask(store.WithTaskOperation(ctx, changed), "", "task"); !errors.Is(err, store.ErrTaskConflict) {
+		t.Errorf("delete with the replacement UID: %v", err)
+	}
 	if err := s.DispatchTaskOperation(ctx, op); !errors.Is(err, store.ErrTaskConflict) {
 		t.Errorf("dispatch after replacement: %v", err)
 	}
@@ -242,8 +258,10 @@ func TestTaskOperationRace(t *testing.T) {
 		}()
 		close(start)
 		first, second := <-results, <-results
-		if !((first == nil && errors.Is(second, store.ErrTaskConflict)) ||
-			(second == nil && errors.Is(first, store.ErrTaskConflict))) {
+		if first != nil {
+			first, second = second, first
+		}
+		if first != nil || !errors.Is(second, store.ErrTaskConflict) {
 			t.Fatalf("begin and bare save: %v, %v", first, second)
 		}
 	}
