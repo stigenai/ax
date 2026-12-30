@@ -52,6 +52,44 @@ func TestTaskOperationBegin(t *testing.T) {
 	}
 }
 
+func TestTaskOperationDispatch(t *testing.T) {
+	ctx := context.Background()
+	s := memory.NewStore()
+	task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "task", Uid: "uid"}}
+	if err := s.SaveTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	op := store.TaskOperation{Atespace: "default", TaskName: "task", TaskUID: "uid", Token: "owner"}
+	if err := s.BeginTaskOperation(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*store.TaskOperation){
+		"key":    func(other *store.TaskOperation) { other.TaskName = "other" },
+		"token":  func(other *store.TaskOperation) { other.Token = "other" },
+		"UID":    func(other *store.TaskOperation) { other.TaskUID = "other" },
+		"absent": func(other *store.TaskOperation) { other.Absent, other.TaskUID = true, "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := op
+			change(&other)
+			if err := s.DispatchTaskOperation(ctx, other); !errors.Is(err, store.ErrTaskConflict) {
+				t.Fatalf("dispatch: got %v, want conflict", err)
+			}
+		})
+	}
+	for range 2 {
+		if err := s.DispatchTaskOperation(ctx, op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.FinishTaskOperation(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DispatchTaskOperation(ctx, op); !errors.Is(err, store.ErrTaskConflict) {
+		t.Fatalf("dispatch after finish: got %v, want conflict", err)
+	}
+}
+
 func TestTaskOperationBlocksReservation(t *testing.T) {
 	ctx := context.Background()
 	s := memory.NewStore()
@@ -96,6 +134,36 @@ func TestTaskOperationBlocksReservation(t *testing.T) {
 	}
 	if err := ops.BeginTaskOperation(ctx, first); !errors.Is(err, store.ErrTaskConflict) {
 		t.Fatalf("begin with reservation: %v", err)
+	}
+}
+
+func TestTaskOperationReservationRace(t *testing.T) {
+	ctx := context.Background()
+	for range 50 {
+		s := memory.NewStore()
+		task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "task", Uid: "uid"}}
+		if err := s.SaveTask(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+		op := store.TaskOperation{Atespace: "default", TaskName: "task", TaskUID: "uid", Token: "op"}
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		go func() {
+			<-start
+			results <- s.BeginTaskOperation(ctx, op)
+		}()
+		go func() {
+			<-start
+			results <- s.ReserveSnapshot(ctx, claim("default", "task", "uid", "capture"))
+		}()
+		close(start)
+		first, second := <-results, <-results
+		if first != nil {
+			first, second = second, first
+		}
+		if first != nil || !errors.Is(second, store.ErrTaskConflict) {
+			t.Fatalf("Begin and ReserveSnapshot: got %v and %v, want one success and one conflict", first, second)
+		}
 	}
 }
 
