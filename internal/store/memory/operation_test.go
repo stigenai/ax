@@ -26,6 +26,37 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+func TestTaskOperationCanceled(t *testing.T) {
+	ctx := context.Background()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	s := memory.NewStore()
+	op := store.TaskOperation{Atespace: "default", TaskName: "task", Absent: true, Token: "owner"}
+	if err := s.BeginTaskOperation(canceled, op); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled begin: %v", err)
+	}
+	if err := s.BeginTaskOperation(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DispatchTaskOperation(canceled, op); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled dispatch: %v", err)
+	}
+	if err := s.FinishTaskOperation(canceled, op); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled finish: %v", err)
+	}
+	if err := s.BeginTaskOperation(ctx, op); !errors.Is(err, store.ErrTaskConflict) {
+		t.Fatalf("canceled finish removed the token: %v", err)
+	}
+	next := op
+	next.Token = "next"
+	if err := s.BeginTaskOperation(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginTaskOperation(ctx, op); err != nil {
+		t.Fatalf("canceled dispatch retained the superseded token: %v", err)
+	}
+}
+
 func TestTaskOperationRejectsReplacement(t *testing.T) {
 	ctx := context.Background()
 	s := memory.NewStore()
