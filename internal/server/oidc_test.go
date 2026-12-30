@@ -98,6 +98,7 @@ func oidcModes(t *testing.T) map[string]struct {
 		{"empty token", []string{"Bearer "}, false},
 		{"no scheme", []string{strings.TrimPrefix(jwt, "Bearer ")}, false},
 		{"other subject", []string{"Bearer " + sign("worker-for-"+testOIDCSubject, time.Minute)}, false},
+		{"expired", []string{"Bearer " + sign(testOIDCSubject, -time.Minute)}, false},
 	}
 	return map[string]struct {
 		opts  server.Options
