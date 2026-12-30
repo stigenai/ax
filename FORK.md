@@ -401,7 +401,7 @@ Entries are in stack order, the same order as the commits.
 - `cmd/ax-server/main_test.go`
 - `internal/server/auth_test.go`
 
-**Notes:** With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. Off by default. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
+**Notes:** With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. Off by default. `ax-server --require-auth` (bead `ax-jlq755`) stops the server at startup if `AX_AUTH_TOKEN` is unset or empty. A stack rebase must keep this flag. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
 
 **Reason:** Upstream ax-server accepts every caller.
 
