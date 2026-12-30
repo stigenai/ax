@@ -1,0 +1,22 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "oidcauth",
+    srcs = ["oidcauth.go"],
+    importpath = "github.com/google/ax/internal/oidcauth",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "@com_github_coreos_go_oidc_v3//oidc",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "oidcauth_test",
+    srcs = ["oidcauth_test.go"],
+    embed = [":oidcauth"],
+    deps = [
+        "@com_github_coreos_go_oidc_v3//oidc",
+        "@com_github_coreos_go_oidc_v3//oidc/oidctest",
+    ],
+)

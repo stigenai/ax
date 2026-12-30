@@ -399,11 +399,46 @@ Entries are in stack order, the same order as the commits.
 
 - `client/auth_test.go`
 - `cmd/ax-server/main_test.go`
+- `cmd/ax/main_test.go`
 - `internal/server/auth_test.go`
 
-**Notes:** With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. Off by default. `ax-server --require-auth` (bead `ax-jlq755`) stops the server at startup if `AX_AUTH_TOKEN` is unset or empty. A stack rebase must keep this flag. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
+**Notes:** `AX_AUTH_TOKEN_FILE` (`client.Options.AuthTokenFile`, bead `ax-gh9.28`) reads the token on each call. With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. Off by default. `ax-server --require-auth` (bead `ax-jlq755`) stops the server at startup if `AX_AUTH_TOKEN` and `AX_OIDC_ISSUERS` are both unset or empty. A stack rebase must keep this flag. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
 
 **Reason:** Upstream ax-server accepts every caller.
+
+**Removal condition:** Remove the carry when upstream merges an equal change.
+
+## OIDC caller auth (AX_OIDC_ISSUERS)
+
+**Bead:** `ax-gh9.28` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**New files:**
+
+- `internal/oidcauth/oidcauth.go`
+- `internal/oidcauth/BUILD.bazel`
+
+**Upstream files edited:**
+
+- `MODULE.bazel`
+- `README.md`
+- `go.mod`
+- `go.sum`
+- `cmd/ax-server/BUILD.bazel`
+- `cmd/ax-server/main.go`
+- `internal/server/BUILD.bazel`
+- `internal/server/server.go`
+
+**Tests:**
+
+- `cmd/ax-server/main_test.go`
+- `internal/oidcauth/oidcauth_test.go`
+- `internal/server/oidc_test.go`
+
+**Notes:** `AX_OIDC_ISSUERS` lists trusted issuers, and ax-server accepts their JWTs beside `AX_AUTH_TOKEN`. An unlisted issuer causes no fetch. Off by default. Builds on the Bearer-token caller auth carry. New module: `github.com/coreos/go-oidc/v3`.
+
+**Key trust:** `ax-server` reads the keys of an issuer again only when no cached key verifies a token signature. A signature that a cached key verifies causes no key read. There is no periodic refresh. A failed read keeps the old keys. A response that `ax-server` replays within 10 seconds can return the old key set. So a removed key can stay trusted with no time limit. The trust ends only when a later read succeeds with a key set without that key, or when `ax-server` restarts. To revoke a key now, remove it at the issuer, then restart `ax-server`.
+
+**Reason:** One static token does not tell who calls.
 
 **Removal condition:** Remove the carry when upstream merges an equal change.
 
@@ -569,6 +604,7 @@ Entries are in stack order, the same order as the commits.
 - The base is `deploy/ax-server.yaml`. The overlay adds `workerpool.yaml` (`ax-rrr`).
 - The operator applies `deploy/postgres.yaml` alone first. Kustomize refuses its second `ax-system` Namespace.
 - `ax-server`: TLS on 8443 with Secret `ax-server-tls`, plaintext on 8080, `AX_MAX_TASK_CPU=6`, `AX_MAX_TASK_MEMORY=16Gi`, `AX_DEFAULT_WORKER_LABELS=workload=ax` and `AX_AUTH_TOKEN` from Secret `ax-server-auth`, which is mandatory.
+- `AX_OIDC_ISSUERS` trusts the Substrate actor JWT issuer `https://idp.ate-system.svc` for the subject `actor/factory/f-manager` and the audience `ax-server` (ax-gh9.28). An image without OIDC support ignores it.
 - `ax-server-from-egress.yaml` lets the egress gateway reach port 8443, because the factory manager calls `ax-server` from a task. The upstream policy refuses it.
 - The WorkerPool limit is 16448Mi: Substrate 1.1 reserves 64Mi per worker, and two 8Gi tasks must fit.
 - The `ax-server` and `ax-runner-volume` images come from this stack (ax-gh9.3, built 2026-12-04, linux/amd64). If the stack changes, rebuild both and update their digests in the overlay.
