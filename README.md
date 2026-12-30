@@ -233,6 +233,10 @@ ax --context=dev-cluster get tasks
 on `ax-server` to a value of 32 bytes or more. If it and `AX_OIDC_ISSUERS` are
 unset, authentication is off, which is the default. `/healthz` stays open.
 
+Start `ax-server` with `--require-auth` to stop it at startup if
+`AX_AUTH_TOKEN` and `AX_OIDC_ISSUERS` are both unset or empty. Use the flag on
+each shared deployment.
+
 Set the same `AX_AUTH_TOKEN` for the `ax` CLI. The CLI sends it as
 `authorization: Bearer <token>`, and only over TLS (`https://`) or to a
 loopback address. For any other plaintext address, the CLI returns an error.

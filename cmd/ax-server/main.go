@@ -60,6 +60,7 @@ func main() {
 		tlsCertFile          string
 		tlsKeyFile           string
 		plainAddr            string
+		requireAuth          bool
 	)
 
 	flag.StringVar(&listenAddr, "addr", ":8080", "HTTP listen address")
@@ -79,6 +80,7 @@ func main() {
 	flag.StringVar(&tlsCertFile, "tls-cert-file", "", "PEM certificate file; with --tls-key-file serves --addr over TLS. Both files reload on change. Plaintext when unset")
 	flag.StringVar(&tlsKeyFile, "tls-key-file", "", "PEM private key file for --tls-cert-file")
 	flag.StringVar(&plainAddr, "plain-addr", "", "Extra plaintext listen address, for probes and the ax tunnel; only with TLS on. Off when unset")
+	flag.BoolVar(&requireAuth, "require-auth", false, "Stop at startup if AX_AUTH_TOKEN and AX_OIDC_ISSUERS are both unset or empty, so caller authentication cannot be off")
 	flag.Parse()
 
 	if envAddr := os.Getenv("ADDR"); envAddr != "" {
@@ -136,6 +138,10 @@ func main() {
 	verifier, err := oidcauth.Parse(os.Getenv("AX_OIDC_ISSUERS"))
 	if err != nil {
 		slog.Error("invalid AX_OIDC_ISSUERS", "error", err)
+		os.Exit(1)
+	}
+	if requireAuth && authToken == "" && verifier == nil {
+		slog.Error("--require-auth needs AX_AUTH_TOKEN or AX_OIDC_ISSUERS: both are unset or empty")
 		os.Exit(1)
 	}
 	var issuers []string
@@ -319,9 +325,9 @@ func parseTaskCaps(cpu, memory string) (cpuMillicores, memoryBytes int64, err er
 const minAuthTokenLen = 32
 
 // resolveAuthToken reads the AX_AUTH_TOKEN value. An empty value turns the
-// static token off, and with no AX_OIDC_ISSUERS also caller authentication.
-// Any other value is trimmed and must then hold at least
-// minAuthTokenLen bytes. If it does not, the server must not start.
+// static token off, and with no AX_OIDC_ISSUERS also caller authentication,
+// which --require-auth refuses. Any other value is trimmed and must then hold at
+// least minAuthTokenLen bytes. If it does not, the server must not start.
 func resolveAuthToken(value string) (string, error) {
 	if value == "" {
 		return "", nil
