@@ -206,6 +206,15 @@ func TestParse(t *testing.T) {
 		return fmt.Sprintf("- url: %s\n  caFile: %s\n  audience: %s\n  subjects: %s\n", url, caFile, audience, subjects)
 	}
 	good := item("https://a.example", ca, "ax-server", "[s]")
+	// A relative path to a good file, so only the path rule can refuse it.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeCA, err := filepath.Rel(wd, ca)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if v, err := Parse(""); v != nil || err != nil {
 		t.Fatalf("Parse(\"\") = %v, %v, want nil, nil", v, err)
@@ -239,7 +248,7 @@ func TestParse(t *testing.T) {
 		"url bad":                 item(`"https://a b"`, ca, "a", "[s]"),
 		"duplicate url":           good + good,
 		"caFile missing":          item("https://a.example", `""`, "a", "[s]"),
-		"caFile relative":         item("https://a.example", "oidcauth.go", "a", "[s]"),
+		"caFile relative":         item("https://a.example", relativeCA, "a", "[s]"),
 		"caFile absent":           item("https://a.example", "/nonexistent", "a", "[s]"),
 		"caFile not PEM":          item("https://a.example", tokenFile, "a", "[s]"),
 		"audience missing":        item("https://a.example", ca, `""`, "[s]"),
@@ -516,7 +525,22 @@ func TestFetchRules(t *testing.T) {
 				f.server.ServeHTTP(w, r)
 				return
 			}
-			discovery(f.url, f.url+"/keys", strings.Repeat("x", 1<<20))(w, r)
+			// The document is complete JSON inside the limit, so only the size
+			// rule can refuse it.
+			discovery(f.url, f.url+"/keys", "")(w, r)
+			_, _ = w.Write([]byte(strings.Repeat(" ", 1<<20)))
+		})
+		if err := verify(f, f.config()); err == nil {
+			t.Error("passed")
+		}
+	})
+	t.Run("status other than 200 with a good document", func(t *testing.T) {
+		f := newFakeIssuer(t, "")
+		f.setOverride(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/keys" {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			f.server.ServeHTTP(w, r)
 		})
 		if err := verify(f, f.config()); err == nil {
 			t.Error("passed")

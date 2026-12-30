@@ -145,7 +145,7 @@ func (s *Server) authorize(ctx context.Context, method string) error {
 		if s.authToken != "" && subtle.ConstantTimeCompare([]byte(v[0]), []byte("Bearer "+s.authToken)) == 1 {
 			return nil
 		}
-		if token, ok := strings.CutPrefix(v[0], "Bearer "); ok && token != "" {
+		if token, ok := strings.CutPrefix(v[0], "Bearer "); ok {
 			reason = "invalid"
 			if s.oidc != nil {
 				id, err := s.oidc.Verify(ctx, token)
