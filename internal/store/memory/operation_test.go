@@ -23,6 +23,7 @@ import (
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/internal/store/memory"
 	"github.com/google/ax/pkg/apis/v1alpha1"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestTaskOperationBegin(t *testing.T) {
@@ -154,5 +155,67 @@ func TestTaskOperationValidation(t *testing.T) {
 				t.Fatalf("invalid operation: %v", err)
 			}
 		}
+	}
+}
+
+func TestTaskOperationWrites(t *testing.T) {
+	ctx := context.Background()
+	s := memory.NewStore()
+	var ops store.TaskOperator = s
+	task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "task", Uid: "old"}}
+	if err := s.SaveTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	resume := store.TaskOperation{Atespace: "default", TaskName: "task", TaskUID: "old", Token: "resume"}
+	remove := resume
+	remove.Token = "delete"
+	if err := ops.BeginTaskOperation(ctx, resume); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.DispatchTaskOperation(ctx, resume); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.BeginTaskOperation(ctx, remove); err != nil {
+		t.Fatal(err)
+	}
+	deleting, err := s.GetTask(ctx, "", "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleting.Metadata.DeleteTime = timestamppb.Now()
+	deleteCtx := store.WithTaskOperation(ctx, remove)
+	if err := s.SaveTask(deleteCtx, deleting); err != nil {
+		t.Fatal(err)
+	}
+	staleCtx := store.WithTaskOperation(ctx, resume)
+	for _, write := range []func() error{
+		func() error { return s.SaveTask(staleCtx, task) },
+		func() error { return s.UpdateTaskStatus(staleCtx, "", "task", &v1alpha1.TaskStatus{}) },
+	} {
+		if err := write(); !errors.Is(err, store.ErrTaskConflict) {
+			t.Fatalf("stale completion: %v", err)
+		}
+	}
+	got, err := s.GetTask(ctx, "", "task")
+	if err != nil || !got.GetMetadata().GetDeleteTime().AsTime().Equal(deleting.Metadata.DeleteTime.AsTime()) {
+		t.Fatalf("delete time changed: %v, %v", got, err)
+	}
+	if err := s.DeleteTask(deleteCtx, "", "task"); err != nil {
+		t.Fatal(err)
+	}
+	create := store.TaskOperation{Atespace: "default", TaskName: "task", Absent: true, Token: "create"}
+	if err := ops.BeginTaskOperation(ctx, create); err != nil {
+		t.Fatal(err)
+	}
+	task.Metadata.Uid = "new"
+	if err := s.SaveTask(store.WithTaskOperation(ctx, create), task); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteTask(staleCtx, "", "task"); !errors.Is(err, store.ErrTaskConflict) {
+		t.Fatalf("stale delete after recreation: %v", err)
+	}
+	got, err = s.GetTask(ctx, "", "task")
+	if err != nil || got.GetMetadata().GetUid() != "new" {
+		t.Fatalf("recreated task changed: %v, %v", got, err)
 	}
 }

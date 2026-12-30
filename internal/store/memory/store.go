@@ -55,7 +55,8 @@ type MemoryStore struct {
 	workspaces       map[bindingKey]*v1alpha1.Workspace
 	gateways         map[bindingKey]*v1alpha1.Gateway
 	// snapshots holds the active claims, by task key.
-	snapshots map[bindingKey]store.SnapshotReservation
+	snapshots  map[bindingKey]store.SnapshotReservation
+	operations map[bindingKey]map[string]*operation
 }
 
 var _ store.Store = (*MemoryStore)(nil)
@@ -70,6 +71,7 @@ func NewStore() *MemoryStore {
 		workspaces:       make(map[bindingKey]*v1alpha1.Workspace),
 		gateways:         make(map[bindingKey]*v1alpha1.Gateway),
 		snapshots:        make(map[bindingKey]store.SnapshotReservation),
+		operations:       make(map[bindingKey]map[string]*operation),
 	}
 }
 
@@ -114,6 +116,12 @@ func taskKey(atespace, name string) bindingKey {
 }
 
 func (s *MemoryStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
+	op, hasOperation := store.TaskOperationFrom(ctx)
+	if hasOperation {
+		if err := op.Validate(); err != nil {
+			return err
+		}
+	}
 	if task.Metadata == nil {
 		task.Metadata = &v1alpha1.ObjectMeta{}
 	}
@@ -139,7 +147,10 @@ func (s *MemoryStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, held := s.snapshots[key]; held {
+	if err := s.checkTaskWrite(key, op, hasOperation); err != nil {
+		return err
+	}
+	if hasOperation && !op.Absent && task.Metadata.Uid != op.TaskUID {
 		return store.ErrTaskConflict
 	}
 	if old, ok := s.tasks[key]; ok {
@@ -176,13 +187,19 @@ func (s *MemoryStore) ListTasks(ctx context.Context, atespace string, limit, off
 }
 
 func (s *MemoryStore) UpdateTaskStatus(ctx context.Context, atespace, name string, status *v1alpha1.TaskStatus) error {
+	op, hasOperation := store.TaskOperationFrom(ctx)
+	if hasOperation {
+		if err := op.Validate(); err != nil {
+			return err
+		}
+	}
 	key := taskKey(atespace, name)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, held := s.snapshots[key]; held {
-		return store.ErrTaskConflict
+	if err := s.checkTaskWrite(key, op, hasOperation); err != nil {
+		return err
 	}
 	t, ok := s.tasks[key]
 	if !ok {
@@ -193,11 +210,17 @@ func (s *MemoryStore) UpdateTaskStatus(ctx context.Context, atespace, name strin
 }
 
 func (s *MemoryStore) DeleteTask(ctx context.Context, atespace, name string) error {
+	op, hasOperation := store.TaskOperationFrom(ctx)
+	if hasOperation {
+		if err := op.Validate(); err != nil {
+			return err
+		}
+	}
 	key := taskKey(atespace, name)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, held := s.snapshots[key]; held {
-		return store.ErrTaskConflict
+	if err := s.checkTaskWrite(key, op, hasOperation); err != nil {
+		return err
 	}
 	if old, ok := s.tasks[key]; ok {
 		s.unindexTaskLocked(old)
