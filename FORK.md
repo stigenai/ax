@@ -602,6 +602,7 @@ Entries are in stack order, the same order as the commits.
 - The base is `deploy/ax-server.yaml`. The overlay adds `workerpool.yaml` (`ax-rrr`).
 - The operator applies `deploy/postgres.yaml` alone first. Kustomize refuses its second `ax-system` Namespace.
 - `ax-server`: TLS on 8443 with Secret `ax-server-tls`, plaintext on 8080, `AX_MAX_TASK_CPU=6`, `AX_MAX_TASK_MEMORY=16Gi`, `AX_DEFAULT_WORKER_LABELS=workload=ax` and `AX_AUTH_TOKEN` from Secret `ax-server-auth`, which is mandatory.
+- `AX_OIDC_ISSUERS` trusts the Substrate actor JWT issuer `https://idp.ate-system.svc` for the subject `actor/factory/f-manager` and the audience `ax-server` (ax-gh9.28). An image without OIDC support ignores it.
 - `ax-server-from-egress.yaml` lets the egress gateway reach port 8443, because the factory manager calls `ax-server` from a task. The upstream policy refuses it.
 - The WorkerPool limit is 16448Mi: Substrate 1.1 reserves 64Mi per worker, and two 8Gi tasks must fit.
 - The `ax-server` and `ax-runner-volume` images come from this stack (ax-gh9.3, built 2026-12-04, linux/amd64). If the stack changes, rebuild both and update their digests in the overlay.

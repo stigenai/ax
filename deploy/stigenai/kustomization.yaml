@@ -88,6 +88,17 @@ patches:
                         name: ax-server-auth
                         key: token
                         optional: false
+                  # OIDC caller auth, beside AX_AUTH_TOKEN. The factory manager
+                  # calls with a JWT that the Substrate egress gateway signs for
+                  # it. The base manifest mounts the CA file. Match the full
+                  # subject: the same keys sign worker-for-actor/... tokens.
+                  - name: AX_OIDC_ISSUERS
+                    value: |
+                      - url: https://idp.ate-system.svc
+                        caFile: /run/servicedns-ca/trust-bundle.pem
+                        audience: ax-server
+                        subjects:
+                          - actor/factory/f-manager
                 ports:
                   - containerPort: 8443
                     name: https
