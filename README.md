@@ -230,12 +230,52 @@ ax --context=dev-cluster get tasks
 ### Caller authentication
 
 `ax-server` can require a bearer token on every gRPC call. Set `AX_AUTH_TOKEN`
-on `ax-server` to a value of 32 bytes or more. If it is unset, authentication is
-off, which is the default. `/healthz` stays open.
+on `ax-server` to a value of 32 bytes or more. If it and `AX_OIDC_ISSUERS` are
+unset, authentication is off, which is the default. `/healthz` stays open.
 
 Set the same `AX_AUTH_TOKEN` for the `ax` CLI. The CLI sends it as
 `authorization: Bearer <token>`, and only over TLS (`https://`) or to a
 loopback address. For any other plaintext address, the CLI returns an error.
+
+To use a token that rotates, set `AX_AUTH_TOKEN_FILE` to the path of a file
+that holds it. The CLI reads the file on each call. Do not set both variables.
+
+#### OIDC tokens
+
+`ax-server` can also accept a JWT as the bearer token. Set `AX_OIDC_ISSUERS` to
+one YAML list of trusted issuers:
+
+```yaml
+- url: https://issuer.example
+  caFile: /etc/issuer-ca/ca.pem
+  audience: ax-server
+  subjects:
+    - system:serviceaccount:apps:caller
+```
+
+| Field | Required | Value |
+|---|---|---|
+| `url` | yes | The `iss` claim, exactly. An `https` URL with no user, query or fragment. |
+| `caFile` | yes | Absolute path of the PEM certificates that sign the issuer's certificate. They replace the system roots. |
+| `audience` | yes | The `aud` claim must contain it. |
+| `subjects` | yes | The full `sub` claims that can call. No wildcards and no prefix match. |
+| `discoveryTokenFile` | no | Absolute path of a bearer token that `ax-server` sends to fetch the discovery document and the keys. |
+
+- The issuer must sign a token with RS256 or ES256. The token must have an
+  `exp` claim.
+- Each listed subject has the same full access as `AX_AUTH_TOKEN`.
+- Authentication is on if `AX_AUTH_TOKEN` or `AX_OIDC_ISSUERS` is set.
+- A wrong `AX_OIDC_ISSUERS` value stops `ax-server` at startup. An issuer that is
+  down does not.
+- `ax-server` fetches one URL of an issuer at most one time in 10 seconds.
+- `ax-server` reads the keys of an issuer again only when no cached key
+  verifies a token signature. A signature that a cached key verifies causes no
+  key read. There is no periodic refresh. A failed read keeps the old keys. A
+  response that `ax-server` replays within 10 seconds can return the old key
+  set. So a removed key can stay trusted with no time limit. The trust ends
+  only when a later read succeeds with a key set without that key, or when
+  `ax-server` restarts. To revoke a key now, remove it at the issuer, then
+  restart `ax-server`.
 
 ## AX and Agent Substrate
 

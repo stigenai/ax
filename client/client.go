@@ -27,8 +27,11 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"strings"
 
 	"github.com/google/ax/internal/tunnel"
 	"github.com/google/ax/pkg/apis/v1alpha1"
@@ -64,6 +67,10 @@ type Options struct {
 	// Dial refuses to send it over plaintext to an address that is not
 	// loopback.
 	AuthToken string
+	// AuthTokenFile, when set, names a file that holds the token. Each call
+	// reads it, so a rotated token needs no new connection. It excludes
+	// AuthToken, and the same plaintext rule applies.
+	AuthTokenFile string
 }
 
 // ServerURL returns the address of the ax-server that opts selects, in the
@@ -102,11 +109,21 @@ func Dial(ctx context.Context, opts Options, dialOpts ...grpc.DialOption) (v1alp
 		return nil, nil, fmt.Errorf("connecting to %s: %w", serverURL, err)
 	}
 	base := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
-	if opts.AuthToken != "" {
+	if opts.AuthToken != "" || opts.AuthTokenFile != "" {
 		if creds.Info().SecurityProtocol != "tls" && !isLoopbackTarget(target) {
 			return nil, nil, fmt.Errorf("connecting to %s: an auth token needs TLS (https://) or a loopback address", serverURL)
 		}
-		base = append(base, grpc.WithPerRPCCredentials(bearerCreds{opts.AuthToken}))
+		bearer := bearerCreds{token: opts.AuthToken, file: opts.AuthTokenFile}
+		if opts.AuthTokenFile != "" {
+			if opts.AuthToken != "" {
+				return nil, nil, errors.New("set an auth token or an auth token file, not both")
+			}
+			// Fail now rather than on the first call.
+			if _, err := bearer.current(); err != nil {
+				return nil, nil, err
+			}
+		}
+		base = append(base, grpc.WithPerRPCCredentials(bearer))
 	}
 	conn, err := grpc.NewClient(target, append(base, dialOpts...)...)
 	if err != nil {
@@ -117,10 +134,30 @@ func Dial(ctx context.Context, opts Options, dialOpts ...grpc.DialOption) (v1alp
 
 // bearerCreds adds "Bearer <token>" to every call. It does not require
 // transport security itself: Dial allows plaintext only to a loopback address.
-type bearerCreds struct{ token string }
+type bearerCreds struct{ token, file string }
 
 func (b bearerCreds) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	return map[string]string{"authorization": "Bearer " + b.token}, nil
+	token, err := b.current()
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"authorization": "Bearer " + token}, nil
+}
+
+// current returns the fixed token, or the trimmed content of the token file.
+func (b bearerCreds) current() (string, error) {
+	if b.file == "" {
+		return b.token, nil
+	}
+	content, err := os.ReadFile(b.file)
+	if err != nil {
+		return "", fmt.Errorf("reading the auth token file: %w", err)
+	}
+	token := strings.TrimSpace(string(content))
+	if token == "" {
+		return "", fmt.Errorf("the auth token file %s is empty", b.file)
+	}
+	return token, nil
 }
 
 func (bearerCreds) RequireTransportSecurity() bool { return false }

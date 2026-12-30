@@ -80,14 +80,26 @@ patches:
                     value: workload=ax
                   # Caller auth. Every gRPC call needs
                   # "authorization: Bearer <token>" (32 bytes or more). The
-                  # Secret is mandatory: with no token the server runs with
-                  # auth off, and tasks can reach it (ax-server-from-egress).
+                  # Secret is mandatory: with no token and no
+                  # AX_OIDC_ISSUERS the server runs with auth off, and tasks
+                  # can reach it (ax-server-from-egress).
                   - name: AX_AUTH_TOKEN
                     valueFrom:
                       secretKeyRef:
                         name: ax-server-auth
                         key: token
                         optional: false
+                  # OIDC caller auth, beside AX_AUTH_TOKEN. The factory manager
+                  # calls with a JWT that the Substrate egress gateway signs for
+                  # it. The base manifest mounts the CA file. Match the full
+                  # subject: the same keys sign worker-for-actor/... tokens.
+                  - name: AX_OIDC_ISSUERS
+                    value: |
+                      - url: https://idp.ate-system.svc
+                        caFile: /run/servicedns-ca/trust-bundle.pem
+                        audience: ax-server
+                        subjects:
+                          - actor/factory/f-manager
                 ports:
                   - containerPort: 8443
                     name: https

@@ -292,6 +292,7 @@ Flags:
 
 Environment:
   AX_AUTH_TOKEN               Bearer token for ax-server; sent only over TLS or to a loopback address
+  AX_AUTH_TOKEN_FILE          File that holds that token, read on each call; do not set both
   ATENET_ROUTER_ADDR          Router address for ax ssh; https:// uses TLS and $AX_CA_FILE
   ATENET_ROUTER_AUTH          Authorization header for ATENET_ROUTER_ADDR; needs https://`)
 }
@@ -303,7 +304,11 @@ func ensureKubectl(ctx context.Context) (string, error) {
 }
 
 func getAXClient(serverURL string) (v1alpha1.AXClient, *grpc.ClientConn, error) {
-	opts := client.Options{ServerURL: serverURL, AuthToken: strings.TrimSpace(os.Getenv("AX_AUTH_TOKEN"))}
+	opts := client.Options{
+		ServerURL:     serverURL,
+		AuthToken:     strings.TrimSpace(os.Getenv("AX_AUTH_TOKEN")),
+		AuthTokenFile: os.Getenv("AX_AUTH_TOKEN_FILE"),
+	}
 	return client.Dial(context.Background(), opts, activeTrace.dialOptions()...)
 }
 
