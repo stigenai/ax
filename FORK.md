@@ -404,9 +404,10 @@ Entries are in stack order, the same order as the commits.
 - `client/auth_test.go`
 - `cmd/ax-server/main_test.go`
 - `cmd/ax/main_test.go`
+- `internal/server/auth_peer_test.go`
 - `internal/server/auth_test.go`
 
-**Notes:** `AX_AUTH_TOKEN_FILE` (`client.Options.AuthTokenFile`, bead `ax-gh9.28`) reads the token on each call. With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. Off by default. `ax-server --require-auth` (bead `ax-jlq755`) stops the server at startup if `AX_AUTH_TOKEN` and `AX_OIDC_ISSUERS` are both unset or empty. A stack rebase must keep this flag. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
+**Notes:** `AX_AUTH_TOKEN_FILE` (`client.Options.AuthTokenFile`, bead `ax-gh9.28`) reads the token on each call. With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. With caller auth on, the server also refuses every gRPC call that uses plaintext from a non-loopback peer (bead `ax-cthp3f`). Off by default. `ax-server --require-auth` (bead `ax-jlq755`) stops the server at startup if `AX_AUTH_TOKEN` and `AX_OIDC_ISSUERS` are both unset or empty. A stack rebase must keep this flag. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
 
 **Reason:** Upstream ax-server accepts every caller.
 
