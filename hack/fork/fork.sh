@@ -32,20 +32,17 @@ base() {
 }
 
 series() {
-  local start
-  start=${1:-$(base)}
   git log --reverse --no-merges \
     --format='%h%x09%(trailers:key=Fork-Topic,valueonly,separator=%x2C)%x09%(trailers:key=Fork-Upstream,valueonly,separator=%x2C)%x09%s' \
-    "$start..HEAD"
+    "$(base)..HEAD"
 }
 
 check() {
-  local bad cutoff=62e68435b555f46b550fbcec9cd33cfd5d041749
+  local cutoff=62e68435b555f46b550fbcec9cd33cfd5d041749
   if ! git merge-base --is-ancestor "$cutoff" HEAD 2>/dev/null; then
     cutoff=$(base)
   fi
-  bad=$(series "$cutoff" | awk -F'\t' '$2 == "" || $3 !~ /^(candidate|fork-only|test-only)$/')
-  [[ -z "$bad" ]] || die "$(printf 'these commits need Fork-Topic and Fork-Upstream trailers:\n%s' "$bad")"
+  "$(dirname "$0")/check.sh" "$cutoff"
 }
 
 export_stack() {
