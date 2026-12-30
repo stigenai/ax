@@ -719,6 +719,22 @@ Entries are in stack order, the same order as the commits.
 
 **Removal condition:** Remove the carry when upstream has an equivalent task reservation.
 
+## Task operation admission in the memory and PostgreSQL stores
+
+**Bead:** `ax-i79rfj` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:** `internal/store/store.go`, `internal/store/memory/store.go`, `internal/store/postgres/store.go`, `internal/store/postgres/store_test.go`, `internal/store/postgres/schema.go`, `internal/store/postgres/schema.sql`. Files of earlier carries: `internal/store/memory/snapshot.go`, `internal/store/memory/export_test.go`, `internal/store/postgres/snapshot.go` and both `BUILD.bazel` files.
+
+**New files:** `operation.go` and `operation_test.go` in `internal/store/memory` and `internal/store/postgres`, and `internal/store/storetest`.
+
+**Tests:** `TestTaskOperations` (shared suite, both stores) and the other `TestTaskOperation*` tests. The PostgreSQL tests need `AX_TEST_POSTGRES_URL`.
+
+**Notes:** `TaskOperator` gives each ordinary operation on a task name its own token row. A current row stops writes without its token. Any row stops `ReserveSnapshot`. Capture stays disabled. The table `task_operations` is additive. An old binary ignores it. Stop all old writers before a feature takes reservations.
+
+**Reason:** A snapshot must wait while an ordinary operation can still take effect.
+
+**Removal condition:** Remove the carry when upstream has an equivalent task admission.
+
 ## Single-attempt task tag adapter
 
 **Bead:** `ax-7a105c` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
