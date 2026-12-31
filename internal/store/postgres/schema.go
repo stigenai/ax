@@ -25,7 +25,7 @@ import (
 
 // schema creates every table, column, and index the store needs (and
 // idempotently upgrades older tables, such as shared/exclusive lock columns and
-// tasks.snapshot_reservation), so it is safe to run on every start. Because pre-release constraint
+// tasks.snapshot_reservation, and the task_operations table), so it is safe to run on every start. Because pre-release constraint
 // upgrades (such as locks moving from PRIMARY KEY (key) to PRIMARY KEY (key,
 // token)) are not backward-compatible with older main replicas' SQL, stop
 // existing ax-server replicas before upgrading across breaking pre-release

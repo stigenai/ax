@@ -25,7 +25,8 @@ resources:
 
 patches:
   # ax-server serves TLS on 8443 with Secret ax-server-tls. Plaintext stays on
-  # 8080 for the probes, ax tunnels and callers in the cluster. The Secret
+  # 8080 for the probes and ax tunnels. With caller auth on, ax-server refuses
+  # a gRPC call to 8080 from an address that is not loopback. The Secret
   # volume is not optional, so the pod stays Pending until the Secret exists.
   # This patch keeps the base args, changes --addr and adds the TLS flags.
   - target:

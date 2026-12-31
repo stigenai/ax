@@ -115,32 +115,19 @@ const (
 	modelsTable     table = "models"
 )
 
-// save upserts a resource. Replacing a resource moves it to the front of lists
-// unless keepSavedAt is set.
-func (s *Store) save(ctx context.Context, t table, meta *v1alpha1.ObjectMeta, m proto.Message, keepSavedAt bool) error {
+// save upserts a resource. Replacing a resource moves it to the front of lists.
+func (s *Store) save(ctx context.Context, t table, meta *v1alpha1.ObjectMeta, m proto.Message) error {
 	data, err := protojson.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("marshaling %s: %w", t, err)
 	}
-	onConflict := `SET data = EXCLUDED.data, saved_at = EXCLUDED.saved_at`
-	if keepSavedAt {
-		onConflict = `SET data = EXCLUDED.data`
-	}
-	if t == tasksTable {
-		// A task with a snapshot reservation does not change.
-		onConflict += ` WHERE tasks.snapshot_reservation IS NULL`
-	}
-	res, err := s.pool.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO `+string(t)+` (atespace, name, data, saved_at)
 		VALUES ($1, $2, $3, clock_timestamp())
 		ON CONFLICT (atespace, name) DO UPDATE
-		`+onConflict,
-		meta.Atespace, meta.Name, string(data))
-	if err != nil {
+		SET data = EXCLUDED.data, saved_at = EXCLUDED.saved_at`,
+		meta.Atespace, meta.Name, string(data)); err != nil {
 		return fmt.Errorf("saving %s: %w", t, err)
-	}
-	if res.RowsAffected() == 0 {
-		return store.ErrTaskConflict
 	}
 	return nil
 }
@@ -232,7 +219,23 @@ func (s *Store) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
 	if task.Status == nil {
 		task.Status = &v1alpha1.TaskStatus{}
 	}
-	return s.save(ctx, tasksTable, task.Metadata, task, true)
+	data, err := protojson.Marshal(task)
+	if err != nil {
+		return fmt.Errorf("marshaling task: %w", err)
+	}
+	return s.writeTask(ctx, task.Metadata.Atespace, task.Metadata.Name, func(tx pgx.Tx, _ []byte, _ bool) error {
+		if op, ok := store.TaskOperationFrom(ctx); ok && !op.Absent && task.Metadata.Uid != op.TaskUID {
+			return store.ErrTaskConflict
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO tasks (atespace, name, data, saved_at)
+			VALUES ($1, $2, $3, clock_timestamp())
+			ON CONFLICT (atespace, name) DO UPDATE SET data = EXCLUDED.data`,
+			task.Metadata.Atespace, task.Metadata.Name, string(data)); err != nil {
+			return fmt.Errorf("saving task: %w", err)
+		}
+		return nil
+	})
 }
 
 // GetTask retrieves a task by atespace and name.
@@ -293,23 +296,17 @@ func (s *Store) listTaskNamesByField(ctx context.Context, fieldExpr, atespace, v
 // task's position in lists.
 func (s *Store) UpdateTaskStatus(ctx context.Context, atespace, name string, status *v1alpha1.TaskStatus) error {
 	atespace = defaultAtespace(atespace)
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		data, claim, err := lockTask(ctx, tx, atespace, name)
-		if errors.Is(err, pgx.ErrNoRows) {
+	return s.writeTask(ctx, atespace, name, func(tx pgx.Tx, data []byte, exists bool) error {
+		if !exists {
 			return store.ErrNotFound
-		}
-		if err != nil {
-			return fmt.Errorf("getting task: %w", err)
-		}
-		if claim != nil {
-			return store.ErrTaskConflict
 		}
 		var task v1alpha1.Task
 		if err := unmarshalOpts.Unmarshal(data, &task); err != nil {
 			return fmt.Errorf("unmarshaling task: %w", err)
 		}
 		task.Status = status
-		if data, err = protojson.Marshal(&task); err != nil {
+		data, err := protojson.Marshal(&task)
+		if err != nil {
 			return fmt.Errorf("marshaling task status: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tasks SET data = $3 WHERE atespace = $1 AND name = $2`,
@@ -323,17 +320,7 @@ func (s *Store) UpdateTaskStatus(ctx context.Context, atespace, name string, sta
 // DeleteTask removes a task. Deleting a missing task is not an error.
 func (s *Store) DeleteTask(ctx context.Context, atespace, name string) error {
 	atespace = defaultAtespace(atespace)
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		_, claim, err := lockTask(ctx, tx, atespace, name)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("getting task: %w", err)
-		}
-		if claim != nil {
-			return store.ErrTaskConflict
-		}
+	return s.writeTask(ctx, atespace, name, func(tx pgx.Tx, _ []byte, _ bool) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM tasks WHERE atespace = $1 AND name = $2`, atespace, name); err != nil {
 			return fmt.Errorf("deleting task: %w", err)
 		}
@@ -358,7 +345,7 @@ func (s *Store) SaveWorkspace(ctx context.Context, ws *v1alpha1.Workspace) error
 	if ws.Kind == "" {
 		ws.Kind = v1alpha1.KindWorkspace
 	}
-	return s.save(ctx, workspacesTable, ws.Metadata, ws, false)
+	return s.save(ctx, workspacesTable, ws.Metadata, ws)
 }
 
 // GetWorkspace retrieves a workspace by atespace and name.
@@ -431,7 +418,7 @@ func (s *Store) SaveGateway(ctx context.Context, gw *v1alpha1.Gateway) error {
 	if gw.Kind == "" {
 		gw.Kind = v1alpha1.KindGateway
 	}
-	return s.save(ctx, gatewaysTable, gw.Metadata, gw, false)
+	return s.save(ctx, gatewaysTable, gw.Metadata, gw)
 }
 
 // GetGateway retrieves a gateway by atespace and name.
@@ -471,7 +458,7 @@ func (s *Store) SaveModel(ctx context.Context, model *v1alpha1.Model) error {
 	if model.Kind == "" {
 		model.Kind = v1alpha1.KindModel
 	}
-	return s.save(ctx, modelsTable, model.Metadata, model, false)
+	return s.save(ctx, modelsTable, model.Metadata, model)
 }
 
 // GetModel retrieves a model by atespace and name.

@@ -408,9 +408,10 @@ Entries are in stack order, the same order as the commits.
 - `client/auth_test.go`
 - `cmd/ax-server/main_test.go`
 - `cmd/ax/main_test.go`
+- `internal/server/auth_peer_test.go`
 - `internal/server/auth_test.go`
 
-**Notes:** `AX_AUTH_TOKEN_FILE` (`client.Options.AuthTokenFile`, bead `ax-gh9.28`) reads the token on each call. With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. Off by default. `ax-server --require-auth` (bead `ax-jlq755`) stops the server at startup if `AX_AUTH_TOKEN` and `AX_OIDC_ISSUERS` are both unset or empty. A stack rebase must keep this flag. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
+**Notes:** `AX_AUTH_TOKEN_FILE` (`client.Options.AuthTokenFile`, bead `ax-gh9.28`) reads the token on each call. With `AX_AUTH_TOKEN` set, every gRPC call must send `authorization: Bearer <token>`. The server compares it in constant time, and `/healthz` stays open. `client.Dial` sends the token only over TLS or to a loopback address. With caller auth on, the server also refuses every gRPC call that uses plaintext from a non-loopback peer (bead `ax-cthp3f`). Off by default. `ax-server --require-auth` (bead `ax-jlq755`) stops the server at startup if `AX_AUTH_TOKEN` and `AX_OIDC_ISSUERS` are both unset or empty. A stack rebase must keep this flag. Donation branch: `donate/server-auth`, based on `donate/cli-tls`.
 
 **Reason:** Upstream ax-server accepts every caller.
 
@@ -722,6 +723,22 @@ Entries are in stack order, the same order as the commits.
 **Reason:** A snapshot operation must block other writes to its task.
 
 **Removal condition:** Remove the carry when upstream has an equivalent task reservation.
+
+## Task operation admission in the memory and PostgreSQL stores
+
+**Bead:** `ax-i79rfj` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:** `internal/store/store.go`, `internal/store/memory/store.go`, `internal/store/postgres/store.go`, `internal/store/postgres/store_test.go`, `internal/store/postgres/schema.go`, `internal/store/postgres/schema.sql`. Files of earlier carries: `internal/store/memory/snapshot.go`, `internal/store/memory/export_test.go`, `internal/store/postgres/snapshot.go` and both `BUILD.bazel` files.
+
+**New files:** `operation.go` and `operation_test.go` in `internal/store/memory` and `internal/store/postgres`, and `internal/store/storetest`.
+
+**Tests:** `TestTaskOperations` (shared suite, both stores) and the other `TestTaskOperation*` tests. The PostgreSQL tests need `AX_TEST_POSTGRES_URL`.
+
+**Notes:** `TaskOperator` gives each ordinary operation on a task name its own token row. A current row stops writes without its token. Any row stops `ReserveSnapshot`. Capture stays disabled. The table `task_operations` is additive. An old binary ignores it. Stop all old writers before a feature takes reservations.
+
+**Reason:** A snapshot must wait while an ordinary operation can still take effect.
+
+**Removal condition:** Remove the carry when upstream has an equivalent task admission.
 
 ## Single-attempt task tag adapter
 
