@@ -429,7 +429,7 @@ func TestSnapshotDispatchRestart(t *testing.T) {
 				if x != nil {
 					x, y = y, x
 				}
-				if x != nil || !(errors.Is(y, store.ErrTaskConflict) || errors.Is(y, store.ErrNotFound)) {
+				if x != nil || !errors.Is(y, store.ErrTaskConflict) && !errors.Is(y, store.ErrNotFound) {
 					t.Fatalf("next edge: %v, %v; want one winner", x, y)
 				}
 				return
