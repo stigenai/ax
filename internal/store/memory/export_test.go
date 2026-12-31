@@ -22,8 +22,8 @@ func (s *MemoryStore) ReplaceTaskForTest(atespace, name string, task *v1alpha1.T
 	s.tasks[taskKey(atespace, name)] = task
 }
 
-// SetSnapshotPhase changes the phase of a claim. Production code has no setter:
-// only reserved exists now.
+// SetSnapshotPhase changes the phase of a reservation without its record.
+// Production code cannot do this.
 func (s *MemoryStore) SetSnapshotPhase(atespace, name, phase string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

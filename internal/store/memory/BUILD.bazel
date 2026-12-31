@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "export_test.go",
         "operation_test.go",
+        "snapshot_test.go",
         "store_test.go",
     ],
     embed = [":memory"],
