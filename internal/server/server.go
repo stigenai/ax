@@ -22,6 +22,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ import (
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -63,8 +65,9 @@ type Options struct {
 	MaxTaskMemoryBytes   int64
 	// AuthToken is the bearer token every gRPC call must carry, as
 	// "authorization: Bearer <token>". Empty, the default, turns caller
-	// authentication off, unless OIDC is set. /healthz is plain HTTP and stays
-	// open.
+	// authentication off, unless OIDC is set. With authentication on, a call
+	// must use TLS or come from a loopback address. /healthz is plain HTTP and
+	// stays open.
 	AuthToken string
 	// OIDC, when set, also accepts a JWT of a listed issuer and subject as the
 	// bearer token.
@@ -132,16 +135,20 @@ func NewServer(s store.Store, taskManager *controller.TaskManager, opts ...Optio
 	return srv
 }
 
-// authorize lets a call pass only if it has exactly one authorization value
-// and that value is "Bearer " plus the configured token or a JWT that OIDC
-// accepts. It does nothing when neither is configured.
+// authorize lets a call pass only if its transport can carry a credential, it
+// has exactly one authorization value, and that value is "Bearer " plus the
+// configured token or a JWT that OIDC accepts. It does nothing when neither is
+// configured.
 func (s *Server) authorize(ctx context.Context, method string) error {
 	if s.authToken == "" && s.oidc == nil {
 		return nil
 	}
 	reason, subject := "malformed", ""
+	p, _ := peer.FromContext(ctx)
 	md, _ := metadata.FromIncomingContext(ctx)
-	if v := md.Get("authorization"); len(v) == 1 {
+	if !credentialTransport(p) {
+		reason = "transport"
+	} else if v := md.Get("authorization"); len(v) == 1 {
 		if s.authToken != "" && subtle.ConstantTimeCompare([]byte(v[0]), []byte("Bearer "+s.authToken)) == 1 {
 			return nil
 		}
@@ -161,7 +168,7 @@ func (s *Server) authorize(ctx context.Context, method string) error {
 		}
 	}
 	var peerAddr string
-	if p, ok := peer.FromContext(ctx); ok {
+	if p != nil && p.Addr != nil {
 		peerAddr = p.Addr.String()
 	}
 	attrs := []any{"method", method, "peer", peerAddr, "reason", reason}
@@ -170,6 +177,24 @@ func (s *Server) authorize(ctx context.Context, method string) error {
 	}
 	slog.Info("rejected unauthenticated call", attrs...)
 	return status.Error(codes.Unauthenticated, "missing or invalid credentials")
+}
+
+// credentialTransport reports whether the server accepts a credential from p:
+// p uses TLS, or p connects over TCP from a loopback address. It does not read
+// request headers, which the caller controls.
+func credentialTransport(p *peer.Peer) bool {
+	if p == nil {
+		return false
+	}
+	if _, ok := p.AuthInfo.(credentials.TLSInfo); ok {
+		return true
+	}
+	if p.Addr == nil || p.Addr.Network() != "tcp" {
+		return false
+	}
+	// An address that does not parse gives the zero value, which is not loopback.
+	addr, _ := netip.ParseAddrPort(p.Addr.String())
+	return addr.Addr().IsLoopback()
 }
 
 func (s *Server) unaryAuth(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
