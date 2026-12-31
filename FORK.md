@@ -758,17 +758,19 @@ Entries are in stack order, the same order as the commits.
 
 **Removal condition:** Remove the carry when upstream has an equivalent adapter.
 
-## Snapshot transitions and tag claims in the memory store
+## Snapshot transitions and tag claims in the memory and PostgreSQL stores
 
 **Bead:** `ax-cvcasp` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
 
 **Upstream files edited:** `internal/store/memory/store.go`. Files of earlier carries: `internal/store/memory/snapshot.go`, `internal/store/memory/export_test.go`, `internal/store/BUILD.bazel` and `internal/store/memory/BUILD.bazel`.
 
-**New files:** `internal/store/snapshot.go` and `internal/store/memory/snapshot_test.go`.
+**New files:** `internal/store/snapshot.go`, `internal/store/memory/snapshot_test.go`, `internal/store/storetest/snapshot.go`, and `internal/store/postgres/dispatch_test.go`.
 
-**Tests:** `TestSnapshotDispatchCAS`, `TestSnapshotTagClaim` and `TestSnapshotProvenance`.
+**PostgreSQL files:** `internal/store/postgres/snapshot.go`, `schema.sql`, `schema.go`, `snapshot_test.go`, `store_test.go`, and `BUILD.bazel` in that directory. The shared suite also uses `internal/store/storetest/BUILD.bazel`.
 
-**Notes:** `SnapshotTransition.Apply` holds the forward-only phase rules. `SnapshotDispatcher` claims one (atespace, tag name) and keeps the terminal record. No production code calls it, and capture stays disabled. A terminal record keeps its tag claim.
+**Tests:** Both stores run `TestSnapshotDispatchCAS`, `TestSnapshotTagClaim`, and `TestSnapshotProvenance`. PostgreSQL tests also cover restart, corrupt state, transaction faults, lock order, and schema upgrades.
+
+**Notes:** `SnapshotTransition.Apply` holds the forward-only phase rules. `SnapshotDispatcher` claims one (atespace, tag name) and keeps the terminal record. No production code calls it, and capture stays disabled. PostgreSQL adds the `snapshot_operations` table at startup without a backfill. Keep the table on rollback to preserve provenance. Before capture activation, stop any replica that lacks the snapshot reservation barrier.
 
 **Reason:** A restart or a stale worker must not send a second suspend or create.
 
