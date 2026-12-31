@@ -21,7 +21,10 @@ import (
 	"github.com/google/ax/internal/store"
 )
 
-var _ store.SnapshotReserver = (*MemoryStore)(nil)
+var (
+	_ store.SnapshotReserver   = (*MemoryStore)(nil)
+	_ store.SnapshotDispatcher = (*MemoryStore)(nil)
+)
 
 // ReserveSnapshot implements store.SnapshotReserver.
 func (s *MemoryStore) ReserveSnapshot(ctx context.Context, r store.SnapshotReservation) error {
@@ -83,4 +86,46 @@ func (s *MemoryStore) AbortSnapshotReservation(ctx context.Context, atespace, na
 	}
 	delete(s.snapshots, key)
 	return nil
+}
+
+// TransitionSnapshot implements store.SnapshotDispatcher.
+func (s *MemoryStore) TransitionSnapshot(ctx context.Context, t store.SnapshotTransition) (store.SnapshotRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return store.SnapshotRecord{}, err
+	}
+
+	key, tagKey := taskKey(t.From.Atespace, t.From.TaskName), taskKey(t.From.Atespace, t.From.TagName)
+	var held *store.SnapshotReservation
+	if r, ok := s.snapshots[key]; ok {
+		held = &r
+	}
+	var claim *store.SnapshotRecord
+	if r, ok := s.snapshotRecords[tagKey]; ok {
+		claim = &r
+	}
+	next, err := t.Apply(s.tasks[key], held, claim)
+	if err != nil {
+		return store.SnapshotRecord{}, err
+	}
+	s.snapshotRecords[tagKey] = next
+	if next.Terminal() {
+		delete(s.snapshots, key)
+	} else {
+		s.snapshots[key] = next.SnapshotReservation
+	}
+	return next, nil
+}
+
+// GetSnapshotRecord implements store.SnapshotDispatcher.
+func (s *MemoryStore) GetSnapshotRecord(_ context.Context, atespace, tagName string) (store.SnapshotRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	r, ok := s.snapshotRecords[taskKey(atespace, tagName)]
+	if !ok {
+		return store.SnapshotRecord{}, store.ErrNotFound
+	}
+	return r, nil
 }

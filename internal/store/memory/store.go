@@ -55,8 +55,10 @@ type MemoryStore struct {
 	workspaces       map[bindingKey]*v1alpha1.Workspace
 	gateways         map[bindingKey]*v1alpha1.Gateway
 	// snapshots holds the active claims, by task key.
-	snapshots  map[bindingKey]store.SnapshotReservation
-	operations map[bindingKey]map[string]*operation
+	snapshots map[bindingKey]store.SnapshotReservation
+	// snapshotRecords holds the tag claims, by atespace and tag name.
+	snapshotRecords map[bindingKey]store.SnapshotRecord
+	operations      map[bindingKey]map[string]*operation
 }
 
 var _ store.Store = (*MemoryStore)(nil)
@@ -72,6 +74,7 @@ func NewStore() *MemoryStore {
 		gateways:         make(map[bindingKey]*v1alpha1.Gateway),
 		snapshots:        make(map[bindingKey]store.SnapshotReservation),
 		operations:       make(map[bindingKey]map[string]*operation),
+		snapshotRecords:  make(map[bindingKey]store.SnapshotRecord),
 	}
 }
 

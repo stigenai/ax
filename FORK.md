@@ -757,3 +757,19 @@ Entries are in stack order, the same order as the commits.
 **Reason:** The workspace tag paths retry and delete tags. A task tag must not use those paths.
 
 **Removal condition:** Remove the carry when upstream has an equivalent adapter.
+
+## Snapshot transitions and tag claims in the memory store
+
+**Bead:** `ax-cvcasp` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:** `internal/store/memory/store.go`. Files of earlier carries: `internal/store/memory/snapshot.go`, `internal/store/memory/export_test.go`, `internal/store/BUILD.bazel` and `internal/store/memory/BUILD.bazel`.
+
+**New files:** `internal/store/snapshot.go` and `internal/store/memory/snapshot_test.go`.
+
+**Tests:** `TestSnapshotDispatchCAS`, `TestSnapshotTagClaim` and `TestSnapshotProvenance`.
+
+**Notes:** `SnapshotTransition.Apply` holds the forward-only phase rules. `SnapshotDispatcher` claims one (atespace, tag name) and keeps the terminal record. No production code calls it, and capture stays disabled. A terminal record keeps its tag claim.
+
+**Reason:** A restart or a stale worker must not send a second suspend or create.
+
+**Removal condition:** Remove the carry when upstream has an equivalent snapshot protocol.
