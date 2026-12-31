@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/ax/internal/store"
 	"github.com/google/ax/internal/store/storetest"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -77,10 +78,10 @@ func TestSnapshotProvenance(t *testing.T) {
 	storetest.SnapshotProvenance(t, h)
 }
 
-func dispatchRows(t *testing.T, s *Store) string {
+func dispatchRows(t *testing.T, queryRow func(context.Context, string, ...any) pgx.Row) string {
 	t.Helper()
 	var rows string
-	err := s.pool.QueryRow(t.Context(), `SELECT jsonb_build_array(
+	err := queryRow(t.Context(), `SELECT jsonb_build_array(
         (SELECT jsonb_agg(to_jsonb(x) ORDER BY atespace,name) FROM tasks x),
         (SELECT jsonb_agg(to_jsonb(x) ORDER BY atespace,tag_name) FROM snapshot_operations x)
     )::text`).Scan(&rows)
@@ -117,13 +118,13 @@ func TestSnapshotDispatchCorrupt(t *testing.T) {
 			f := h.InPhase(t, store.SnapshotPhaseSuspendIntent)
 			tr := f.Transition(t, 1)
 			execDispatch(t, a, c.sql)
-			before := dispatchRows(t, b)
+			before := dispatchRows(t, b.pool.QueryRow)
 			got, err := f.A.TransitionSnapshot(t.Context(), tr)
 			if got != (store.SnapshotRecord{}) || err == nil || (c.want != nil && !errors.Is(err, c.want)) ||
 				(c.want == nil && (!strings.Contains(err.Error(), c.message) || errors.Is(err, store.ErrTaskConflict) || errors.Is(err, store.ErrNotFound))) {
 				t.Fatalf("transition: %+v, %v; want %s %v", got, err, c.message, c.want)
 			}
-			if dispatchRows(t, b) != before {
+			if dispatchRows(t, b.pool.QueryRow) != before {
 				t.Fatal("corrupt state changed")
 			}
 		})
@@ -141,9 +142,9 @@ func TestSnapshotDispatchCorrupt(t *testing.T) {
 				return
 			}
 			execDispatch(t, a, "UPDATE snapshot_operations SET "+col+"='other'")
-			before := dispatchRows(t, b)
+			before := dispatchRows(t, b.pool.QueryRow)
 			got, err := f.A.TransitionSnapshot(t.Context(), tr)
-			if got != (store.SnapshotRecord{}) || !errors.Is(err, store.ErrTaskConflict) || dispatchRows(t, b) != before {
+			if got != (store.SnapshotRecord{}) || !errors.Is(err, store.ErrTaskConflict) || dispatchRows(t, b.pool.QueryRow) != before {
 				t.Fatalf("corrupt identity transition: %+v, %v", got, err)
 			}
 		})
@@ -181,7 +182,7 @@ func TestSnapshotDispatchFailure(t *testing.T) {
 				t.Run(fault.name, func(t *testing.T) {
 					f := h.InPhase(t, edge.From)
 					tr := f.Transition(t, i)
-					before := dispatchRows(t, b)
+					before := dispatchRows(t, b.pool.QueryRow)
 					t.Run("fault", func(t *testing.T) {
 						inject(t, a, fault.sql, fault.undo)
 						got, err := f.A.TransitionSnapshot(t.Context(), tr)
@@ -194,11 +195,11 @@ func TestSnapshotDispatchFailure(t *testing.T) {
 								t.Fatalf("get record: %+v, %v", got, err)
 							}
 						}
-						if !strings.HasSuffix(fault.name, " read") && dispatchRows(t, b) != before {
+						if !strings.HasSuffix(fault.name, " read") && dispatchRows(t, b.pool.QueryRow) != before {
 							t.Fatal("fault changed the rows")
 						}
 					})
-					if dispatchRows(t, b) != before {
+					if dispatchRows(t, b.pool.QueryRow) != before {
 						t.Fatal("fault changed the rows")
 					}
 					if _, err := f.A.TransitionSnapshot(t.Context(), tr); err != nil {
@@ -243,7 +244,7 @@ func TestSnapshotDispatchLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			before := dispatchRows(t, b)
+			before := dispatchRows(t, tx.QueryRow)
 			callCtx := ctx
 			if mode == "deadline" {
 				var stop context.CancelFunc
@@ -277,7 +278,7 @@ func TestSnapshotDispatchLock(t *testing.T) {
 				if err := <-result; !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("wait: %v", err)
 				}
-				if dispatchRows(t, b) != before {
+				if dispatchRows(t, b.pool.QueryRow) != before {
 					t.Fatal("deadline changed the rows")
 				}
 				return
@@ -300,13 +301,8 @@ func TestSnapshotDispatchLock(t *testing.T) {
 			if !errors.Is(err, store.ErrTaskConflict) {
 				t.Fatalf("transition after competing commit: %v", err)
 			}
-			held, err := f.B.GetSnapshotReservation(ctx, "default", "task")
-			if err != nil || held != tr.From {
-				t.Fatalf("reservation after conflict: %+v, %v", held, err)
-			}
-			got, err := f.B.GetSnapshotRecord(ctx, "default", "tag")
-			if err != nil || got.OperationID != "other" || got.Phase != store.SnapshotPhaseSuspendIntent {
-				t.Fatalf("record after conflict: %+v, %v", got, err)
+			if dispatchRows(t, b.pool.QueryRow) != before {
+				t.Fatal("transition changed the rows after the competing commit")
 			}
 		})
 	}
@@ -345,11 +341,11 @@ func TestSnapshotDispatchMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before = dispatchRows(t, b)
+	before = dispatchRows(t, b.pool.QueryRow)
 	if err := createSchema(t.Context(), a.pool); err != nil {
 		t.Fatal(err)
 	}
-	if dispatchRows(t, b) != before {
+	if dispatchRows(t, b.pool.QueryRow) != before {
 		t.Fatal("schema start changed the snapshot record")
 	}
 }
@@ -384,7 +380,7 @@ func TestSnapshotDispatchRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before := dispatchRows(t, b)
+			before := dispatchRows(t, b.pool.QueryRow)
 			_ = a.Close()
 			_ = b.Close()
 			handles := []*Store{reopen(t), reopen(t)}
@@ -418,7 +414,7 @@ func TestSnapshotDispatchRestart(t *testing.T) {
 						t.Fatalf("replay: %+v, %v", got, err)
 					}
 				}
-				if dispatchRows(t, s) != before {
+				if dispatchRows(t, s.pool.QueryRow) != before {
 					t.Fatal("restart or replay changed the rows")
 				}
 			}
