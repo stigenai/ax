@@ -380,6 +380,9 @@ func TestSchemaStartWithTaskWrite(t *testing.T) {
 	if _, _, err := lockTask(ctx, tx, "default", "task"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.Exec(ctx, `LOCK TABLE snapshot_operations IN ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
 
 	started := make(chan error, 1)
 	go func() { started <- createSchema(ctx, s.pool) }()
