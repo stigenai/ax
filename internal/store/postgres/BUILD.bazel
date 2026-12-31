@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "postgres_test",
     srcs = [
+        "dispatch_test.go",
         "operation_test.go",
         "snapshot_test.go",
         "store_test.go",
