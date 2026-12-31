@@ -57,12 +57,16 @@ expect reject 'tab in the topic, bad status' 'Fork-Topic: ax\tcandidate\nFork-Up
 expect reject 'duplicate status' 'Fork-Topic: ax-cyt\nFork-Upstream: candidate\nFork-Upstream: fork-only'
 expect reject 'duplicate topic' 'Fork-Topic: ax-cyt\nFork-Topic: ax-brx\nFork-Upstream: candidate'
 expect reject 'invalid topic' 'Fork-Topic: AX-cyt\nFork-Upstream: candidate'
+expect reject 'punctuation at start of topic' 'Fork-Topic: -ax\nFork-Upstream: candidate'
 expect reject 'embedded topic tab' 'Fork-Topic: ax\tcyt\nFork-Upstream: candidate'
 expect reject 'folded topic' 'Fork-Topic: ax-cyt\n continuation\nFork-Upstream: candidate'
 bad=$(git rev-parse --short HEAD)
+git commit -q --allow-empty -m 'Second invalid commit'
+second_bad=$(git rev-parse --short HEAD)
 git commit -q --allow-empty -m Subject -m "$(printf 'Fork-Topic: ax-cyt\nFork-Upstream: candidate')"
-if out=$(bash "$root/hack/fork/check.sh" "$base" 2>&1) || [[ "$out" != *"$bad Subject"* ]]; then
-  printf 'FAIL: invalid ancestor\n'
+if out=$(bash "$root/hack/fork/check.sh" "$base" 2>&1) ||
+  [[ "$out" != *"$bad Subject"* || "$out" != *"$second_bad Second invalid commit"* ]]; then
+  printf 'FAIL: invalid ancestors\n'
   failed=1
 fi
 if bash "$root/hack/fork/check.sh" refs/heads/unknown-start >/dev/null 2>&1; then
@@ -70,6 +74,10 @@ if bash "$root/hack/fork/check.sh" refs/heads/unknown-start >/dev/null 2>&1; the
   failed=1
 fi
 expect accept 'merge parent' 'Fork-Topic: ax-cyt\nFork-Upstream: candidate'
+if bash "$root/hack/fork/check.sh" >/dev/null 2>&1; then
+  printf 'FAIL: missing start reference\n'
+  failed=1
+fi
 merge=$(git commit-tree 'HEAD^{tree}' -p HEAD -p "$base" -m Merge)
 git update-ref HEAD "$merge"
 if ! bash "$root/hack/fork/check.sh" "$base"; then
