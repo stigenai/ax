@@ -31,7 +31,10 @@ import (
 // The key lock of lockTask puts claims, task operations and task writes in one
 // order.
 
-var _ store.SnapshotReserver = (*Store)(nil)
+var (
+	_ store.SnapshotReserver   = (*Store)(nil)
+	_ store.SnapshotDispatcher = (*Store)(nil)
+)
 
 // lockTask locks the key of a task, also if the task does not exist, and then
 // its row until tx ends. claim is nil if the task has
@@ -158,4 +161,108 @@ func (s *Store) AbortSnapshotReservation(ctx context.Context, atespace, name, ta
 		}
 		return nil
 	})
+}
+
+const selectRecord = `SELECT atespace, tag_name, task_name, task_uid, operation_id, actor_uid,
+	template_atespace, template_name, template_uid, phase, actor_name, suspend_attempt_id, create_attempt_id, tag_uid
+	FROM snapshot_operations WHERE atespace = $1 AND tag_name = $2`
+
+// scanRecord returns nil if there is no row.
+func scanRecord(row pgx.Row) (*store.SnapshotRecord, error) {
+	var r store.SnapshotRecord
+	err := row.Scan(&r.Atespace, &r.TagName, &r.TaskName, &r.TaskUID, &r.OperationID, &r.ActorUID,
+		&r.TemplateAtespace, &r.TemplateName, &r.TemplateUID, &r.Phase, &r.ActorName,
+		&r.SuspendAttemptID, &r.CreateAttemptID, &r.TagUID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting snapshot record: %w", err)
+	}
+	return &r, nil
+}
+
+// TransitionSnapshot implements store.SnapshotDispatcher. It locks the task
+// before the tag.
+func (s *Store) TransitionSnapshot(ctx context.Context, t store.SnapshotTransition) (store.SnapshotRecord, error) {
+	if err := t.Validate(); err != nil {
+		return store.SnapshotRecord{}, err
+	}
+	var next store.SnapshotRecord
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		from := t.From
+		data, raw, err := lockTask(ctx, tx, from.Atespace, from.TaskName)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && raw == nil) {
+			return store.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("getting task: %w", err)
+		}
+		held, err := decodeClaim(data, raw, from.Atespace, from.TaskName)
+		if err != nil {
+			return err
+		}
+		var task v1alpha1.Task
+		_ = unmarshalOpts.Unmarshal(data, &task) // decodeClaim proved that data parses.
+		claim, err := scanRecord(tx.QueryRow(ctx, selectRecord+` FOR UPDATE`, from.Atespace, from.TagName))
+		if err != nil {
+			return err
+		}
+		if next, err = t.Apply(&task, &held, claim); err != nil {
+			return err
+		}
+		if claim == nil {
+			// Another task can claim the same tag after the read above.
+			tag, err := tx.Exec(ctx, `
+				INSERT INTO snapshot_operations (atespace, tag_name, task_name, task_uid, operation_id, actor_uid,
+					template_atespace, template_name, template_uid, phase, actor_name,
+					suspend_attempt_id, create_attempt_id, tag_uid)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+				ON CONFLICT DO NOTHING`,
+				next.Atespace, next.TagName, next.TaskName, next.TaskUID, next.OperationID, next.ActorUID,
+				next.TemplateAtespace, next.TemplateName, next.TemplateUID, next.Phase, next.ActorName,
+				next.SuspendAttemptID, next.CreateAttemptID, next.TagUID)
+			if err != nil {
+				return fmt.Errorf("saving snapshot record: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return store.ErrTaskConflict
+			}
+		} else if _, err := tx.Exec(ctx, `
+			UPDATE snapshot_operations SET phase = $3, suspend_attempt_id = $4, create_attempt_id = $5, tag_uid = $6
+			WHERE atespace = $1 AND tag_name = $2`,
+			next.Atespace, next.TagName, next.Phase, next.SuspendAttemptID, next.CreateAttemptID, next.TagUID); err != nil {
+			return fmt.Errorf("saving snapshot record: %w", err)
+		}
+		var reservation any // SQL NULL releases the task.
+		if !next.Terminal() {
+			b, _ := json.Marshal(next.SnapshotReservation) // A struct of strings always marshals.
+			reservation = string(b)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tasks SET snapshot_reservation = $3 WHERE atespace = $1 AND name = $2`,
+			next.Atespace, next.TaskName, reservation); err != nil {
+			return fmt.Errorf("saving snapshot reservation: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return store.SnapshotRecord{}, err
+	}
+	return next, nil
+}
+
+// GetSnapshotRecord implements store.SnapshotDispatcher.
+func (s *Store) GetSnapshotRecord(ctx context.Context, atespace, tagName string) (store.SnapshotRecord, error) {
+	atespace = defaultAtespace(atespace)
+	if !store.ValidIdentity(atespace, tagName) {
+		return store.SnapshotRecord{}, store.ErrNotFound
+	}
+	r, err := scanRecord(s.pool.QueryRow(ctx, selectRecord, atespace, tagName))
+	if err != nil {
+		return store.SnapshotRecord{}, err
+	}
+	if r == nil {
+		return store.SnapshotRecord{}, store.ErrNotFound
+	}
+	return *r, nil
 }

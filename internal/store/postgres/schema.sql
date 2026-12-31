@@ -41,6 +41,37 @@ CREATE TABLE IF NOT EXISTS task_operations (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS task_operations_current_idx ON task_operations (atespace, name) WHERE current;
 
+-- One row for each claimed tag. A terminal row stays after task deletion.
+-- All code uses the tasks table before this one.
+CREATE TABLE IF NOT EXISTS snapshot_operations (
+    atespace           text NOT NULL,
+    tag_name           text NOT NULL,
+    task_name          text NOT NULL,
+    task_uid           text NOT NULL,
+    operation_id       text NOT NULL,
+    actor_uid          text NOT NULL,
+    template_atespace  text NOT NULL,
+    template_name      text NOT NULL,
+    template_uid       text NOT NULL,
+    phase              text NOT NULL,
+    actor_name         text NOT NULL,
+    suspend_attempt_id text NOT NULL,
+    create_attempt_id  text NOT NULL,
+    tag_uid            text NOT NULL,
+    PRIMARY KEY (atespace, tag_name),
+    CHECK ('' <> ALL (ARRAY[atespace, tag_name, task_name, task_uid, operation_id, actor_uid,
+        template_atespace, template_name, template_uid, actor_name])),
+    CHECK ((tag_uid <> '') = (phase = 'succeeded')),
+    CHECK (CASE phase
+        WHEN 'suspend_intent' THEN suspend_attempt_id = '' AND create_attempt_id = ''
+        WHEN 'suspend_dispatched' THEN suspend_attempt_id <> '' AND create_attempt_id = ''
+        WHEN 'suspended' THEN create_attempt_id = ''
+        WHEN 'create_dispatched' THEN create_attempt_id <> ''
+        WHEN 'succeeded' THEN create_attempt_id <> ''
+        ELSE phase = 'failed'
+    END)
+);
+
 CREATE TABLE IF NOT EXISTS workspaces (
     atespace text        NOT NULL,
     name     text        NOT NULL,

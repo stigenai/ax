@@ -68,7 +68,8 @@ type SnapshotRecord struct {
 	TagUID           string
 }
 
-func (t SnapshotTransition) validate() error {
+// Validate checks the request alone, without the stored state.
+func (t SnapshotTransition) Validate() error {
 	r := t.From
 	if !r.Complete() {
 		return errors.New("snapshot transition: all identity fields are required, in UTF-8 without NUL")
@@ -106,7 +107,7 @@ func (t SnapshotTransition) validate() error {
 // if none is stored. The errors are those of
 // SnapshotDispatcher.TransitionSnapshot.
 func (t SnapshotTransition) Apply(task *v1alpha1.Task, held *SnapshotReservation, claim *SnapshotRecord) (SnapshotRecord, error) {
-	if err := t.validate(); err != nil {
+	if err := t.Validate(); err != nil {
 		return SnapshotRecord{}, err
 	}
 	if held == nil {
