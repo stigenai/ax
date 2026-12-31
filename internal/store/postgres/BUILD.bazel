@@ -4,6 +4,7 @@ go_library(
     name = "postgres",
     srcs = [
         "lock.go",
+        "operation.go",
         "schema.go",
         "snapshot.go",
         "store.go",
@@ -25,6 +26,7 @@ go_library(
 go_test(
     name = "postgres_test",
     srcs = [
+        "operation_test.go",
         "snapshot_test.go",
         "store_test.go",
     ],
@@ -32,6 +34,7 @@ go_test(
     deps = [
         "//internal/lock",
         "//internal/store",
+        "//internal/store/storetest",
         "//pkg/apis/v1alpha1",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

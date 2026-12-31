@@ -25,9 +25,8 @@ import (
 
 var (
 	ErrNotFound = errors.New("resource not found")
-	// ErrTaskConflict reports that a task write or a snapshot reservation call
-	// does not agree with the current task or its active reservation.
-	ErrTaskConflict = errors.New("task snapshot reservation conflict")
+	// ErrTaskConflict reports incompatible task state, operation ownership, or snapshot reservation.
+	ErrTaskConflict = errors.New("task operation conflict")
 )
 
 // SnapshotPhaseReserved is the phase of a new snapshot reservation.
@@ -65,6 +64,45 @@ func ValidIdentity(values ...string) bool {
 		}
 	}
 	return true
+}
+
+// TaskOperation identifies one ordinary operation on a task name.
+type TaskOperation struct {
+	Atespace, TaskName string
+	Absent             bool
+	TaskUID            string
+	Token              string
+}
+
+const (
+	TaskOperationPhaseAdmitted   = "admitted"
+	TaskOperationPhaseDispatched = "dispatched"
+)
+
+func (op TaskOperation) Validate() error {
+	if !ValidIdentity(op.Atespace, op.TaskName, op.Token) ||
+		(op.TaskUID != "" && (op.Absent || !ValidIdentity(op.TaskUID))) {
+		return errors.New("task operation: invalid identity")
+	}
+	return nil
+}
+
+type TaskOperator interface {
+	BeginTaskOperation(ctx context.Context, op TaskOperation) error
+	DispatchTaskOperation(ctx context.Context, op TaskOperation) error
+	// FinishTaskOperation requires proof that no attempt can take effect later.
+	FinishTaskOperation(ctx context.Context, op TaskOperation) error
+}
+
+type taskOperationKey struct{}
+
+func WithTaskOperation(ctx context.Context, op TaskOperation) context.Context {
+	return context.WithValue(ctx, taskOperationKey{}, op)
+}
+
+func TaskOperationFrom(ctx context.Context) (TaskOperation, bool) {
+	op, ok := ctx.Value(taskOperationKey{}).(TaskOperation)
+	return op, ok
 }
 
 // SnapshotReserver reserves tasks for snapshots. While a task has a

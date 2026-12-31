@@ -28,13 +28,21 @@ import (
 
 // The claim is in tasks.snapshot_reservation, outside the task data. SQL NULL
 // alone means free. Each other value blocks task writes, also a corrupt one.
-// The task row lock puts claims and task writes in one order.
+// The key lock of lockTask puts claims, task operations and task writes in one
+// order.
 
 var _ store.SnapshotReserver = (*Store)(nil)
 
-// lockTask locks the row of a task until tx ends. claim is nil if the task has
+// lockTask locks the key of a task, also if the task does not exist, and then
+// its row until tx ends. claim is nil if the task has
 // no claim. It returns pgx.ErrNoRows if the task does not exist.
 func lockTask(ctx context.Context, tx pgx.Tx, atespace, name string) (data, claim []byte, err error) {
+	// This is its own statement, so the read below sees each earlier commit. A
+	// hash collision only makes two keys wait for each other.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('ax:task-operation'), hashtext($1))`,
+		atespace+"/"+name); err != nil {
+		return nil, nil, err
+	}
 	err = tx.QueryRow(ctx,
 		`SELECT data, snapshot_reservation FROM tasks WHERE atespace = $1 AND name = $2 FOR UPDATE`,
 		atespace, name).Scan(&data, &claim)
@@ -81,6 +89,13 @@ func (s *Store) ReserveSnapshot(ctx context.Context, r store.SnapshotReservation
 			return fmt.Errorf("getting task: %w", err)
 		}
 		if held != nil {
+			return store.ErrTaskConflict
+		}
+		busy, err := hasOperation(ctx, tx, r.Atespace, r.TaskName, `true`)
+		if err != nil {
+			return err
+		}
+		if busy {
 			return store.ErrTaskConflict
 		}
 		var task v1alpha1.Task

@@ -40,7 +40,7 @@ func (s *MemoryStore) ReserveSnapshot(ctx context.Context, r store.SnapshotReser
 	if !ok {
 		return store.ErrNotFound
 	}
-	if _, held := s.snapshots[key]; held || t.GetMetadata().GetUid() != r.TaskUID || t.GetMetadata().GetDeleteTime() != nil {
+	if _, held := s.snapshots[key]; held || len(s.operations[key]) != 0 || t.GetMetadata().GetUid() != r.TaskUID || t.GetMetadata().GetDeleteTime() != nil {
 		return store.ErrTaskConflict
 	}
 	r.Phase = store.SnapshotPhaseReserved
