@@ -149,8 +149,8 @@ func (r SnapshotRecord) Terminal() bool {
 type SnapshotDispatcher interface {
 	// TransitionSnapshot applies SnapshotTransition.Apply to the stored state.
 	// It returns a validation error for a bad request, ErrNotFound if the task
-	// has no reservation and ErrTaskConflict if the state does not agree. On an
-	// error the record is zero and nothing changes.
+	// has no reservation and ErrTaskConflict if the state does not agree.
+	// An error returns a zero record. A lost commit reply can hide a change.
 	//
 	// Only a nil error from a transition to suspend_dispatched or
 	// create_dispatched lets the caller send one request. A read or an error
