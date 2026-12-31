@@ -17,7 +17,6 @@ package server_test
 import (
 	"context"
 	"crypto/x509"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -48,23 +47,7 @@ func startAuthServer(t *testing.T, token string) *grpc.ClientConn {
 
 func serveAuth(t *testing.T, opts server.Options) *grpc.ClientConn {
 	t.Helper()
-	srv := server.NewServer(memory.NewStore(), newTestTaskManager(substratetest.NewServer(t)), opts)
-	healthpb.RegisterHealthServer(srv.GRPCServer(), health.NewServer())
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hs := &http.Server{Handler: srv.Handler()}
-	hs.Protocols = new(http.Protocols)
-	hs.Protocols.SetHTTP1(true)
-	hs.Protocols.SetUnencryptedHTTP2(true)
-	go func() { _ = hs.Serve(ln) }()
-	t.Cleanup(func() { _ = hs.Close() })
-	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
+	conn, _, _ := serveTransport(t, opts, false, "")
 	return conn
 }
 
@@ -76,11 +59,7 @@ func withAuth(ctx context.Context, values ...string) context.Context {
 	return ctx
 }
 
-var authCases = []struct {
-	name   string
-	header []string
-	ok     bool
-}{
+var authCases = []oidcCase{
 	{"valid", []string{"Bearer " + testAuthToken}, true},
 	{"none", nil, false},
 	{"wrong", []string{"Bearer wrong"}, false},
@@ -169,13 +148,12 @@ func serveTransport(t *testing.T, opts server.Options, useTLS bool, remote strin
 }
 
 // callBoth returns the errors of one unary call and of the first Recv of one
-// stream.
-func callBoth(t *testing.T, conn *grpc.ClientConn, header []string) (unary, stream error) {
+// stream. extra holds more metadata key and value pairs.
+func callBoth(t *testing.T, conn *grpc.ClientConn, header []string, extra ...string) (unary, stream error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(withAuth(context.Background(), header...), 5*time.Second)
 	defer cancel()
-	// A proxy header must not change what the server decides.
-	ctx = metadata.AppendToOutgoingContext(ctx, "x-forwarded-for", "127.0.0.1", "x-forwarded-proto", "https")
+	ctx = metadata.AppendToOutgoingContext(ctx, extra...)
 	_, unary = v1alpha1.NewAXClient(conn).ListTasks(ctx, &v1alpha1.ListTasksRequest{})
 	watch, err := healthpb.NewHealthClient(conn).Watch(ctx, &healthpb.HealthCheckRequest{})
 	if err != nil {
@@ -187,14 +165,10 @@ func callBoth(t *testing.T, conn *grpc.ClientConn, header []string) (unary, stre
 
 func TestAuthTransport(t *testing.T) {
 	modes := oidcModes(t)
-	var cases []oidcCase
-	for _, tc := range authCases {
-		cases = append(cases, oidcCase(tc))
-	}
 	modes["static only"] = struct {
 		opts  server.Options
 		cases []oidcCase
-	}{server.Options{AuthToken: testAuthToken}, cases}
+	}{server.Options{AuthToken: testAuthToken}, authCases}
 
 	transports := []struct {
 		name   string
@@ -211,21 +185,30 @@ func TestAuthTransport(t *testing.T) {
 		{"h2c mapped loopback", false, "[::ffff:127.0.0.1]:4000", true},
 		{"TLS remote", true, "203.0.113.7:4000", true},
 	}
+	// A proxy header must not change what the server decides.
+	proxyVariants := map[string][]string{
+		"no proxy headers": nil,
+		"proxy headers":    {"x-forwarded-for", "127.0.0.1", "x-forwarded-proto", "https"},
+	}
 	for mode, m := range modes {
 		for _, tr := range transports {
 			t.Run(mode+"/"+tr.name, func(t *testing.T) {
 				conn, client, url := serveTransport(t, m.opts, tr.tls, tr.remote)
-				for _, tc := range m.cases {
-					unary, stream := callBoth(t, conn, tc.header)
-					for _, err := range []error{unary, stream} {
-						if tr.ok && tc.ok {
-							if err != nil {
-								t.Errorf("%s: error = %v, want success", tc.name, err)
+				for variant, extra := range proxyVariants {
+					t.Run(variant, func(t *testing.T) {
+						for _, tc := range m.cases {
+							unary, stream := callBoth(t, conn, tc.header, extra...)
+							for _, err := range []error{unary, stream} {
+								if tr.ok && tc.ok {
+									if err != nil {
+										t.Errorf("%s: error = %v, want success", tc.name, err)
+									}
+								} else if s := status.Convert(err); s.Code() != codes.Unauthenticated || s.Message() != "missing or invalid credentials" {
+									t.Errorf("%s: error = %v, want Unauthenticated", tc.name, err)
+								}
 							}
-						} else if s := status.Convert(err); s.Code() != codes.Unauthenticated || s.Message() != "missing or invalid credentials" {
-							t.Errorf("%s: error = %v, want Unauthenticated", tc.name, err)
 						}
-					}
+					})
 				}
 				res, err := client.Get(url + "/healthz")
 				if err != nil {
