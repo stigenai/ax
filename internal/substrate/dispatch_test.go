@@ -17,6 +17,7 @@ package substrate_test
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +89,33 @@ func setActor(f *fakeControl, state ateapipb.ActorState) {
 		Metadata: &ateapipb.ResourceMetadata{Atespace: "default", Name: "task"},
 		Status:   &ateapipb.ActorStatus{State: state},
 	})
+}
+
+// grpc-go sends a refused stream again inside one call, which also needs a
+// dispatch.
+func TestTaskOperationResend(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := substratetest.RefuseStreams(t, l, 0)
+	client, err := substrate.NewClientWithOptions(substrate.ClientOptions{Target: l.Addr().String(), Plaintext: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	d, asked := admitUpTo(1)
+	err = client.SuspendActor(substrate.WithDispatcher(context.Background(), d), "default", "task")
+	if !errors.Is(err, substrate.ErrDispatchRefused) {
+		t.Errorf("SuspendActor = %v, want a refused dispatch", err)
+	}
+	if got.Load() != 1 || *asked != 2 {
+		t.Errorf("sends = %d, dispatches = %d, want 1 and 2", got.Load(), *asked)
+	}
+	// The peer did not process the only send, so nothing can take effect.
+	if call := d.UncertainCall(); call != "" {
+		t.Errorf("uncertain call = %q, want none", call)
+	}
 }
 
 func TestTaskOperationUnary(t *testing.T) {
