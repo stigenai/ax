@@ -541,8 +541,8 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
 // Substrate reconcile (SuspendTask or ResumeTask) succeeds:
 //   - Clears metadata.delete_time if set by an earlier failed DeleteTask,
 //     canceling that pending deletion.
-//   - Persists the updated task or status, returning a gRPC Internal status
-//     error if the store write fails.
+//   - Persists the updated task or status. If the write fails, it returns the
+//     gRPC status error of storeError.
 func (s *Server) clearStoredTaskState(ctx context.Context, task *v1alpha1.Task) error {
 	atespace, taskName := task.GetMetadata().GetAtespace(), task.GetMetadata().GetName()
 	task.Status = storedStatus(task.Status)
