@@ -750,7 +750,7 @@ Entries are in stack order, the same order as the commits.
 
 **Tests:** `TestTaskOperation*`, `TestSnapshotConcurrentResumeDelete`, `TestSnapshotTaskRecreation` and `TestRunnerResponseHeader`. The PostgreSQL subtests need `AX_TEST_POSTGRES_URL`.
 
-**Notes:** `CreateTask`, `DeleteTask`, `SuspendTask` and `ResumeTask` admit one operation each. The token is checked before each Substrate mutation, runner request and task write of these methods. The build of a Workspace snapshot tag is outside the operation. A caller that lost the name gets `FailedPrecondition`. If the result of a request is unknown, ax-server keeps the operation row and logs one warning with `atespace`, `task`, `token` and `method`. Do not remove such a row because of its age. The request can still take effect. A retained row stops `ReserveSnapshot` of that name.
+**Notes:** `CreateTask`, `DeleteTask`, `SuspendTask` and `ResumeTask` admit one operation each. These methods check the token before each Substrate mutation, runner request and task write. The build of a Workspace snapshot tag is outside the operation. A caller that lost the name gets `FailedPrecondition`. If the result of a request is unknown, ax-server keeps the operation row and logs one warning with `atespace`, `task`, `token` and `method`. Do not remove such a row because of its age. The request can still take effect. A retained row stops `ReserveSnapshot` of that name.
 
 The runner adds the header `X-AX-Runner: 1` to its replies. A reply from an older runner, other than a 2xx or a 4xx (not 408), leaves the operation open. Use the new runner image first. Stop all old ax-server replicas before you rely on the checks.
 
