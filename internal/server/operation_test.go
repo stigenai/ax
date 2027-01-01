@@ -138,6 +138,56 @@ type spyStore struct {
 	mu       sync.Mutex
 	beginErr error
 	begun    []store.TaskOperation
+
+	// writeErr fails each task write. With lostAck the write takes effect first.
+	writeErr error
+	lostAck  bool
+	// dispatchErr fails each dispatch after the first dispatches.
+	dispatchErr error
+	dispatches  int
+	finishErr   error
+	finishLimit time.Duration // time that Finish got, if its context was live
+	untokened   []string      // writes and dispatches without the admitted token
+}
+
+// check records a call that does not carry the admitted operation.
+func (s *spyStore) check(ctx context.Context, what string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	op, ok := store.TaskOperationFrom(ctx)
+	if !ok || len(s.begun) == 0 || op != s.begun[len(s.begun)-1] {
+		s.untokened = append(s.untokened, what)
+	}
+}
+
+func (s *spyStore) write(ctx context.Context, what string, write func() error) error {
+	s.rec.add("write")
+	s.check(ctx, what)
+	s.mu.Lock()
+	fail, lostAck := s.writeErr, s.lostAck
+	s.mu.Unlock()
+	if fail != nil && !lostAck {
+		return fail
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	return fail
+}
+
+func (s *spyStore) DispatchTaskOperation(ctx context.Context, op store.TaskOperation) error {
+	s.check(ctx, "Dispatch")
+	s.mu.Lock()
+	fail := s.dispatchErr
+	if fail != nil && s.dispatches > 0 {
+		s.dispatches--
+		fail = nil
+	}
+	s.mu.Unlock()
+	if fail != nil {
+		return fail
+	}
+	return s.backend.DispatchTaskOperation(ctx, op)
 }
 
 func (s *spyStore) GetTask(ctx context.Context, atespace, name string) (*v1alpha1.Task, error) {
@@ -159,27 +209,34 @@ func (s *spyStore) BeginTaskOperation(ctx context.Context, op store.TaskOperatio
 
 func (s *spyStore) FinishTaskOperation(ctx context.Context, op store.TaskOperation) error {
 	s.rec.add("finish")
+	s.mu.Lock()
+	fail := s.finishErr
+	if deadline, ok := ctx.Deadline(); ok && ctx.Err() == nil {
+		s.finishLimit = time.Until(deadline)
+	}
+	s.mu.Unlock()
+	if fail != nil {
+		return fail
+	}
 	return s.backend.FinishTaskOperation(ctx, op)
 }
 
 func (s *spyStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
-	s.rec.add("write")
-	return s.backend.SaveTask(ctx, task)
+	return s.write(ctx, "SaveTask", func() error { return s.backend.SaveTask(ctx, task) })
 }
 
 func (s *spyStore) UpdateTaskStatus(ctx context.Context, atespace, name string, st *v1alpha1.TaskStatus) error {
-	s.rec.add("write")
-	return s.backend.UpdateTaskStatus(ctx, atespace, name, st)
+	return s.write(ctx, "UpdateTaskStatus", func() error { return s.backend.UpdateTaskStatus(ctx, atespace, name, st) })
 }
 
 func (s *spyStore) DeleteTask(ctx context.Context, atespace, name string) error {
-	s.rec.add("write")
-	return s.backend.DeleteTask(ctx, atespace, name)
+	return s.write(ctx, "DeleteTask", func() error { return s.backend.DeleteTask(ctx, atespace, name) })
 }
 
 // lossyLocker is a lock that its holder can lose, as a lease can.
 type lossyLocker struct {
 	lock.Locker
+	rec  *recorder
 	mu   sync.Mutex
 	last func(cancel bool) // of the latest task lock
 }
@@ -190,7 +247,12 @@ func (l *lossyLocker) Lock(ctx context.Context, kind, atespace, name string) (co
 		return nil, nil, err
 	}
 	held, end := lock.WithLease(ctx)
-	release := sync.OnceFunc(unlock)
+	release := sync.OnceFunc(func() {
+		if kind == "task" && l.rec != nil {
+			l.rec.add("unlock")
+		}
+		unlock()
+	})
 	if kind == "task" {
 		l.mu.Lock()
 		l.last = func(cancel bool) {
@@ -231,6 +293,7 @@ func newRig(t *testing.T) *rig {
 		rec:    &recorder{},
 		hooks:  map[string][]substratetest.Interceptor{},
 	}
+	r.locker.rec = r.rec
 	r.router = httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
 		r.rec.add("router:" + req.Method)
 	}))

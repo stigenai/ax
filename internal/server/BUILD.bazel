@@ -42,6 +42,7 @@ go_test(
         "auth_peer_test.go",
         "auth_test.go",
         "oidc_test.go",
+        "operation_finish_test.go",
         "operation_test.go",
         "orphans_test.go",
         "server_test.go",

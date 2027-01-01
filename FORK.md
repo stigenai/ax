@@ -740,6 +740,24 @@ Entries are in stack order, the same order as the commits.
 
 **Removal condition:** Remove the carry when upstream has an equivalent task admission.
 
+## Task operation checks in ax-server
+
+**Bead:** `ax-wa5s3g` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:** `internal/server/server.go`, `internal/server/status_test.go`, `internal/controller/task.go`, `internal/controller/actorhttp.go`, `internal/substrate/client.go`, `internal/substrate/substratetest/server.go`, `internal/metadata/server.go`, `internal/store/store.go`, and the `BUILD.bazel` files of these packages.
+
+**New files:** `internal/substrate/dispatch.go`, and the `dispatch_test.go` and `operation*_test.go` files.
+
+**Tests:** `TestTaskOperation*`, `TestSnapshotConcurrentResumeDelete`, `TestSnapshotTaskRecreation` and `TestRunnerResponseHeader`. The PostgreSQL subtests need `AX_TEST_POSTGRES_URL`.
+
+**Notes:** `CreateTask`, `DeleteTask`, `SuspendTask` and `ResumeTask` admit one operation each. The token is checked before each Substrate mutation, runner request and task write. A caller that lost the name gets `FailedPrecondition`. If the result of a request is unknown, ax-server keeps the operation row and logs one warning with `atespace`, `task`, `token` and `method`. Do not remove such a row because of its age. The request can still take effect. A retained row stops `ReserveSnapshot` of that name.
+
+The runner adds the header `X-AX-Runner: 1` to its replies. A reply from an older runner, other than a 2xx or a 4xx (not 408), leaves the operation open. Use the new runner image first. Stop all old ax-server replicas before you rely on the checks.
+
+**Reason:** A stale caller must not change the task or the actor of the next caller.
+
+**Removal condition:** Remove the carry when upstream has an equivalent check.
+
 ## Single-attempt task tag adapter
 
 **Bead:** `ax-7a105c` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`

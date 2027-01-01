@@ -205,7 +205,8 @@ func (m *TaskManager) ensureSubstrateResources(ctx context.Context, task *v1alph
 		if gwName := ws.GetSpec().GetSetup().GetGateway().GetName(); gwName != "" && m.GatewayStore != nil {
 			setupGW, _ = m.GatewayStore.GetGateway(ctx, atespace, gwName)
 		}
-		sourceTag, err = m.WorkspaceManager.EnsureSnapshotTag(ctx, ws, effective, setupGW)
+		// The tag belongs to the Workspace, not to this task's operation.
+		sourceTag, err = m.WorkspaceManager.EnsureSnapshotTag(substrate.WithoutDispatcher(ctx), ws, effective, setupGW)
 		if err != nil {
 			return fmt.Errorf("resolving workspace snapshot tag: %w", err)
 		}
@@ -495,6 +496,10 @@ func (m *TaskManager) delete(ctx context.Context, atespace, taskName string, ski
 		return nil
 	}
 	if err := m.deleteTaskTemplates(ctx, atespace, taskName); err != nil {
+		// Another operation has the task, so this one must not remove it.
+		if errors.Is(err, substrate.ErrDispatchRefused) {
+			return err
+		}
 		slog.Warn("could not clean up actor templates for task", "task", taskName, "error", err)
 	}
 	return nil
@@ -524,6 +529,9 @@ func (m *TaskManager) deleteTaskTemplates(ctx context.Context, atespace, taskNam
 			if delErr == nil || status.Code(delErr) == codes.NotFound {
 				delErr = nil
 				break
+			}
+			if errors.Is(delErr, substrate.ErrDispatchRefused) {
+				return delErr
 			}
 			select {
 			case <-ctx.Done():

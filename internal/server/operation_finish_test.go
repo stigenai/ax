@@ -1,0 +1,276 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/ax/internal/server"
+	"github.com/google/ax/internal/store"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+var taskMethods = []string{"CreateTask", "DeleteTask", "SuspendTask", "ResumeTask"}
+
+// prepare returns the name of a task that method can act on.
+func prepare(t *testing.T, srv *server.Server, method, suffix string) string {
+	t.Helper()
+	name := strings.ToLower(method) + "-" + suffix
+	if method != "CreateTask" {
+		call(t, srv, "CreateTask", name)
+	}
+	return name
+}
+
+// captureLog returns the log records of the rest of the test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+func warnings(log *bytes.Buffer) []string {
+	var out []string
+	for line := range strings.Lines(log.String()) {
+		if strings.Contains(line, "task operation") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func TestTaskOperationWrites(t *testing.T) {
+	forEachStore(t, func(t *testing.T, open func(*testing.T) backend) {
+		ctx := context.Background()
+		conflict := fmt.Errorf("wrapped: %w", store.ErrTaskConflict)
+		broken := errors.New("database is down")
+
+		t.Run("same operation", func(t *testing.T) {
+			r := newRig(t)
+			srv, st := r.server(open)
+			for _, method := range taskMethods {
+				call(t, srv, method, prepare(t, srv, method, "token"))
+			}
+			if len(st.untokened) != 0 {
+				t.Errorf("calls without the admitted operation: %v", st.untokened)
+			}
+		})
+
+		// A refused dispatch or write is a conflict. Other errors keep their code.
+		for _, method := range taskMethods {
+			for _, tc := range []struct {
+				name string
+				fail func(st *spyStore, err error)
+			}{
+				{"write", func(st *spyStore, err error) { st.writeErr = err }},
+				{"dispatch", func(st *spyStore, err error) { st.dispatchErr = err }},
+			} {
+				for _, cause := range []struct {
+					name string
+					err  error
+					want codes.Code
+				}{{"conflict", conflict, codes.FailedPrecondition}, {"database", broken, codes.Internal}} {
+					t.Run(method+" "+tc.name+" "+cause.name, func(t *testing.T) {
+						r := newRig(t)
+						srv, st := r.server(open)
+						name := prepare(t, srv, method, tc.name+"-"+cause.name)
+						tc.fail(st, cause.err)
+						if err := taskCalls[method](ctx, srv, name); status.Code(err) != cause.want {
+							t.Errorf("%s = %v, want %v", method, err, cause.want)
+						}
+					})
+				}
+			}
+		}
+
+		// The later writes of a method are separate sites.
+		t.Run("router", func(t *testing.T) {
+			r := newRig(t)
+			srv, st := r.server(open)
+			name := prepare(t, srv, "ResumeTask", "router")
+			st.dispatchErr, st.dispatches = conflict, 1
+			if err := taskCalls["ResumeTask"](ctx, srv, name); status.Code(err) != codes.FailedPrecondition {
+				t.Errorf("ResumeTask = %v, want FailedPrecondition", err)
+			}
+		})
+		t.Run("template cleanup", func(t *testing.T) {
+			r := newRig(t)
+			srv, st := r.server(open)
+			name := prepare(t, srv, "DeleteTask", "template")
+			task := storedTask(t, st, name)
+			task.Status.AteTemplate = nil
+			must(t, st.backend.SaveTask(ctx, task))
+			r.on("ListActorTemplates", func(string, func() (any, error)) (any, error) {
+				return templates(name+"-tmpl-00000000")(nil, nil, nil)
+			})
+			st.dispatchErr, st.dispatches = conflict, 1
+			n := r.rec.len()
+			if err := taskCalls["DeleteTask"](ctx, srv, name); status.Code(err) != codes.FailedPrecondition {
+				t.Errorf("DeleteTask = %v, want FailedPrecondition", err)
+			}
+			if got := count(r.rec.since(n), "control:DeleteActorTemplate"); got != 0 {
+				t.Errorf("template deletes sent = %d, want 0", got)
+			}
+			storedTask(t, st, name)
+		})
+		t.Run("record removal", func(t *testing.T) {
+			r := newRig(t)
+			srv, st := r.server(open)
+			name := prepare(t, srv, "DeleteTask", "record")
+			r.on("DeleteActor", func(_ string, next func() (any, error)) (any, error) {
+				st.mu.Lock()
+				st.writeErr = conflict
+				st.mu.Unlock()
+				return next()
+			})
+			if err := taskCalls["DeleteTask"](ctx, srv, name); status.Code(err) != codes.FailedPrecondition {
+				t.Errorf("DeleteTask = %v, want FailedPrecondition", err)
+			}
+		})
+
+		t.Run("failed create", func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				lostAck bool
+				cancel  bool
+				deletes int
+			}{
+				{name: "save fails", deletes: 1},
+				{name: "request cancelled", cancel: true, deletes: 1},
+				// The task is stored, so its actor must stay.
+				{name: "save acknowledgement lost", lostAck: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					r := newRig(t)
+					srv, st := r.server(open)
+					name := "failed-" + strings.ReplaceAll(tc.name, " ", "-")
+					st.writeErr, st.lostAck = broken, tc.lostAck
+					ctx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					if tc.cancel {
+						r.on("SuspendActor", func(_ string, next func() (any, error)) (any, error) {
+							res, err := next()
+							cancel()
+							return res, err
+						})
+					}
+					if err := taskCalls["CreateTask"](ctx, srv, name); err == nil {
+						t.Fatal("CreateTask succeeded")
+					}
+					if got := count(r.rec.since(0), "control:DeleteActor"); got != tc.deletes {
+						t.Errorf("cleanup deletes = %d, want %d", got, tc.deletes)
+					}
+					if len(st.untokened) != 0 {
+						t.Errorf("calls without the admitted operation: %v", st.untokened)
+					}
+				})
+			}
+			t.Run("stale owner", func(t *testing.T) {
+				r := newRig(t)
+				srv, st := r.server(open)
+				// The atespace and the template are sent before the refusal.
+				st.dispatchErr, st.dispatches = conflict, 3
+				if err := taskCalls["CreateTask"](ctx, srv, "failed-stale"); status.Code(err) != codes.FailedPrecondition {
+					t.Errorf("CreateTask = %v, want FailedPrecondition", err)
+				}
+				if got := count(r.rec.since(0), "control:DeleteActor"); got != 0 {
+					t.Errorf("cleanup deletes = %d, want 0", got)
+				}
+			})
+		})
+	})
+}
+
+func TestTaskOperationFinish(t *testing.T) {
+	forEachStore(t, func(t *testing.T, open func(*testing.T) backend) {
+		ctx := context.Background()
+		for _, method := range taskMethods {
+			for _, tc := range []struct {
+				name string
+				set  func(r *rig, st *spyStore)
+				// rpc is the call that method makes first, which the cases fail.
+				finishes, warnings int
+			}{
+				{name: "success", finishes: 1},
+				{name: "definitive error", set: func(r *rig, _ *spyStore) { r.fail(firstCall[method], codes.InvalidArgument) }, finishes: 1},
+				{name: "unknown result", set: func(r *rig, _ *spyStore) { r.fail(firstCall[method], codes.Internal) }, warnings: 1},
+				{name: "finish fails", set: func(_ *rig, st *spyStore) { st.finishErr = errors.New("database is down") }, finishes: 1, warnings: 1},
+			} {
+				t.Run(method+" "+tc.name, func(t *testing.T) {
+					r := newRig(t)
+					srv, st := r.server(open)
+					name := prepare(t, srv, method, strings.ReplaceAll(tc.name, " ", "-"))
+					log := captureLog(t)
+					if tc.set != nil {
+						tc.set(r, st)
+					}
+					n, begun := r.rec.len(), len(st.begun)
+					st.finishLimit = 0
+					_ = taskCalls[method](ctx, srv, name)
+					events := r.rec.since(n)
+					if got := count(events, "finish"); got != tc.finishes {
+						t.Errorf("Finish calls = %d, want %d", got, tc.finishes)
+					}
+					if tc.finishes > 0 {
+						if slices.Index(events, "finish") > slices.Index(events, "unlock") {
+							t.Errorf("events = %v, want Finish before unlock", events)
+						}
+						if st.finishLimit <= 4*time.Second || st.finishLimit > 5*time.Second {
+							t.Errorf("time for Finish = %v, want 5s", st.finishLimit)
+						}
+					}
+					got := warnings(log)
+					if len(got) != tc.warnings {
+						t.Fatalf("warnings = %v, want %d", got, tc.warnings)
+					}
+					op := st.begun[begun]
+					for _, line := range got {
+						for _, attr := range []string{"atespace=default", "task=" + name, "token=" + op.Token, "method=" + method} {
+							if !strings.Contains(line, attr) {
+								t.Errorf("warning lacks %s: %s", attr, line)
+							}
+						}
+					}
+					// An operation that did not finish keeps its record: a write
+					// without its token fails.
+					stored, err := st.backend.GetTask(ctx, "default", name)
+					if err != nil {
+						return
+					}
+					err = st.backend.SaveTask(ctx, stored)
+					if want := tc.warnings > 0; errors.Is(err, store.ErrTaskConflict) != want {
+						t.Errorf("write without the token = %v, want a conflict %v", err, want)
+					}
+				})
+			}
+		}
+	})
+}
+
+var firstCall = map[string]string{
+	"CreateTask": "CreateActor", "DeleteTask": "DeleteActor", "SuspendTask": "SuspendActor", "ResumeTask": "ResumeActor",
+}
