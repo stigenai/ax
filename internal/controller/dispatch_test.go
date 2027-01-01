@@ -156,6 +156,7 @@ func TestTaskOperationRouter(t *testing.T) {
 		{name: "408", reply: routerReply{status: 408}, uncertain: true, refused: true},
 		{name: "429", reply: routerReply{status: 429}, refused: true},
 		{name: "101", reply: routerReply{status: 101}, uncertain: true},
+		{name: "300", reply: routerReply{status: 300}, uncertain: true},
 		{name: "redirect", reply: routerReply{status: 307}, uncertain: true},
 		{name: "500", reply: routerReply{status: 500}, uncertain: true},
 		{name: "dropped connection", reply: routerReply{}, uncertain: true},
