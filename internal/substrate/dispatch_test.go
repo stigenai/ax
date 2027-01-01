@@ -397,6 +397,25 @@ func TestTaskOperationDeleteWait(t *testing.T) {
 	}
 }
 
+// Close must stop both connections, so a closed client sends nothing.
+func TestClientClose(t *testing.T) {
+	f := newFakeControl(t)
+	client := f.Client()
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close = %v", err)
+	}
+	if err := client.EnsureAtespace(context.Background(), "default"); err == nil {
+		t.Error("untracked EnsureAtespace after Close = nil, want an error")
+	}
+	d, _ := admitUpTo(1)
+	if err := client.EnsureAtespace(substrate.WithDispatcher(context.Background(), d), "default"); err == nil {
+		t.Error("tracked EnsureAtespace after Close = nil, want an error")
+	}
+	if got := f.count(); got != 0 {
+		t.Errorf("sends after Close = %d, want 0", got)
+	}
+}
+
 func repeat(err error, n int) []error {
 	out := make([]error, n)
 	for i := range out {
