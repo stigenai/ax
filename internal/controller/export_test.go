@@ -16,5 +16,8 @@ package controller
 
 import "net/http"
 
-// ProbeTransport returns the transport of m's runner requests.
-func ProbeTransport(m *TaskManager) *http.Transport { return m.httpClient.Transport.(*http.Transport) }
+// ProbeTransports returns the transports of m's runner requests.
+func ProbeTransports(m *TaskManager) []*http.Transport {
+	p := m.httpClient.Transport.(probeTransport)
+	return []*http.Transport{p.tracked, p.untracked}
+}

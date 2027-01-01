@@ -18,9 +18,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -218,13 +220,109 @@ func TestTaskOperationRouter(t *testing.T) {
 			got := substratetest.RefuseStreams(t, l, tc.ok)
 			tm, task := createdTask(t)
 			tm.RouterURL = "https://" + l.Addr().String()
-			controller.ProbeTransport(tm).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			for _, transport := range controller.ProbeTransports(tm) {
+				transport.TLSClientConfig.InsecureSkipVerify = true
+			}
 			err = tm.Resume(substrate.WithDispatcher(context.Background(), admitUpTo(tc.admit)), task, nil)
 			if !errors.Is(err, substrate.ErrDispatchRefused) {
 				t.Errorf("Resume = %v, want a refused dispatch", err)
 			}
 			if sends := got.Load() - tc.ok; sends != 1 {
 				t.Errorf("refused sends = %d, want 1", sends)
+			}
+		})
+	}
+
+	// A redirect sends a request that no dispatch permitted. Only a tracked
+	// request refuses it.
+	for _, method := range []string{"POST", "GET"} {
+		for _, tracked := range []bool{true, false} {
+			t.Run(fmt.Sprintf("setup redirect %s tracked=%v", method, tracked), func(t *testing.T) {
+				router := &fakeRouter{replies: map[string][]routerReply{method: {{status: 307}}}}
+				srv := httptest.NewServer(router)
+				defer srv.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if tracked {
+					ctx = substrate.WithDispatcher(ctx, admitUpTo(100))
+				}
+				if err := newTestSetupRunner(srv.URL).RunSetup(ctx, "default", "setup-1", setupWorkspace()); err != nil {
+					t.Fatalf("RunSetup = %v", err)
+				}
+				want := 1
+				if tracked {
+					want = 0
+				}
+				got := 0
+				for _, sent := range router.sent {
+					if strings.HasSuffix(sent, " /elsewhere") {
+						got++
+					}
+				}
+				if got != want {
+					t.Errorf("redirected sends = %d, want %d (%v)", got, want, router.sent)
+				}
+			})
+		}
+	}
+
+	t.Run("setup refused", func(t *testing.T) {
+		for admit, want := range []int{0, 1} {
+			router := &fakeRouter{}
+			srv := httptest.NewServer(router)
+			defer srv.Close()
+			ctx := substrate.WithDispatcher(context.Background(), admitUpTo(admit))
+			err := newTestSetupRunner(srv.URL).RunSetup(ctx, "default", "setup-1", setupWorkspace())
+			if !errors.Is(err, substrate.ErrDispatchRefused) || len(router.sent) != want {
+				t.Errorf("admitted %d: RunSetup = %v, sent %v", admit, err, router.sent)
+			}
+		}
+	})
+
+	t.Run("redirect limit", func(t *testing.T) {
+		var sends atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sends.Add(1)
+			http.Redirect(w, r, "/again", http.StatusTemporaryRedirect)
+		}))
+		defer srv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		r := newTestSetupRunner(srv.URL)
+		r.AcceptTimeout, r.PollInterval = time.Second, 2*time.Second
+		if err := r.RunSetup(ctx, "default", "setup-1", setupWorkspace()); err == nil {
+			t.Error("RunSetup succeeded")
+		}
+		if got := sends.Load(); got != 10 {
+			t.Errorf("sends = %d, want 10", got)
+		}
+	})
+
+	// HTTP/2 sends a refused stream again by itself, so only an untracked
+	// request uses it.
+	for _, tracked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("protocol tracked=%v", tracked), func(t *testing.T) {
+			var protocol atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				protocol.Store(int32(r.ProtoMajor))
+			}))
+			srv.EnableHTTP2 = true
+			srv.StartTLS()
+			defer srv.Close()
+			tm, task := createdTask(t)
+			tm.RouterURL = srv.URL
+			for _, transport := range controller.ProbeTransports(tm) {
+				transport.TLSClientConfig.InsecureSkipVerify = true
+			}
+			ctx, want := context.Background(), int32(2)
+			if tracked {
+				ctx, want = substrate.WithDispatcher(ctx, admitUpTo(100)), 1
+			}
+			if err := tm.Resume(ctx, task, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := protocol.Load(); got != want {
+				t.Errorf("HTTP/%d, want HTTP/%d", got, want)
 			}
 		})
 	}
