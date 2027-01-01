@@ -59,6 +59,7 @@ go_test(
         "//internal/store",
         "//internal/store/memory",
         "//internal/store/postgres",
+        "//internal/substrate",
         "//internal/substrate/substratetest",
         "//internal/telemetry",
         "//pkg/apis/v1alpha1",
