@@ -72,7 +72,7 @@ func warnings(log *bytes.Buffer) []string {
 func TestTaskOperationWrites(t *testing.T) {
 	forEachStore(t, func(t *testing.T, open func(*testing.T) backend) {
 		ctx := context.Background()
-		conflict := fmt.Errorf("wrapped: %w", store.ErrTaskConflict)
+		conflict := fmt.Errorf("operation zqtoken: %w", store.ErrTaskConflict)
 		broken := errors.New("database is down")
 
 		t.Run("same operation", func(t *testing.T) {
@@ -105,8 +105,13 @@ func TestTaskOperationWrites(t *testing.T) {
 						srv, st := r.server(open)
 						name := prepare(t, srv, method, tc.name+"-"+cause.name)
 						tc.fail(st, cause.err)
-						if err := taskCalls[method](ctx, srv, name); status.Code(err) != cause.want {
+						err := taskCalls[method](ctx, srv, name)
+						if status.Code(err) != cause.want {
 							t.Errorf("%s = %v, want %v", method, err, cause.want)
+						}
+						// The text of a conflict can name the operation token.
+						if strings.Contains(fmt.Sprint(err), "zqtoken") {
+							t.Errorf("%s discloses the store's text: %v", method, err)
 						}
 					})
 				}

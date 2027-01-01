@@ -208,7 +208,8 @@ func (s *spyStore) BeginTaskOperation(ctx context.Context, op store.TaskOperatio
 	err := s.beginErr
 	s.mu.Unlock()
 	if err != nil {
-		return err
+		// A store can name the token in its error.
+		return fmt.Errorf("operation %s: %w", op.Token, err)
 	}
 	return s.backend.BeginTaskOperation(ctx, op)
 }
@@ -596,7 +597,7 @@ func TestTaskOperationAdmission(t *testing.T) {
 					err  error
 					want codes.Code
 				}{
-					{"conflict", fmt.Errorf("wrapped: %w", store.ErrTaskConflict), codes.FailedPrecondition},
+					{"conflict", store.ErrTaskConflict, codes.FailedPrecondition},
 					{"database", errors.New("database is down"), codes.Internal},
 				} {
 					t.Run(tc.name, func(t *testing.T) {
