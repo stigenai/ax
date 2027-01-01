@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,6 +104,22 @@ func resume(t *testing.T, replies map[string][]routerReply, d *substrate.Dispatc
 
 func TestTaskOperationRouter(t *testing.T) {
 	const push, ready = "POST " + v1alpha1.RunnerTaskPath, "GET /readyz"
+
+	// The wait for the workspace can end while a dispatch is in progress. That
+	// is not a refusal, so the resume succeeds.
+	t.Run("wait ends in a dispatch", func(t *testing.T) {
+		var calls atomic.Int32
+		d := substrate.NewDispatcher(func(ctx context.Context) error {
+			if calls.Add(1) <= 2 { // ResumeActor and the push
+				return nil
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		if _, err := resume(t, nil, d); err != nil {
+			t.Errorf("Resume = %v, want success", err)
+		}
+	})
 
 	// One admission is for ResumeActor. The rest are for the router.
 	for _, tc := range []struct {

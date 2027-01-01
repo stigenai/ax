@@ -25,10 +25,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/ax/internal/controller"
 	"github.com/google/ax/internal/server"
 	"github.com/google/ax/internal/store"
+	"github.com/google/ax/pkg/apis/v1alpha1"
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 var taskMethods = []string{"CreateTask", "DeleteTask", "SuspendTask", "ResumeTask"}
@@ -149,6 +153,61 @@ func TestTaskOperationWrites(t *testing.T) {
 			})
 			if err := taskCalls["DeleteTask"](ctx, srv, name); status.Code(err) != codes.FailedPrecondition {
 				t.Errorf("DeleteTask = %v, want FailedPrecondition", err)
+			}
+		})
+
+		t.Run("clear delete time", func(t *testing.T) {
+			r := newRig(t)
+			srv, st := r.server(open)
+			name := prepare(t, srv, "ResumeTask", "marked")
+			task := storedTask(t, st, name)
+			task.Metadata.DeleteTime = timestamppb.Now()
+			must(t, st.backend.SaveTask(ctx, task))
+			st.writeErr = conflict
+			if err := taskCalls["ResumeTask"](ctx, srv, name); status.Code(err) != codes.FailedPrecondition {
+				t.Errorf("ResumeTask = %v, want FailedPrecondition", err)
+			}
+		})
+
+		t.Run("workspace tag", func(t *testing.T) {
+			r := newRig(t)
+			st := &spyStore{backend: open(t), rec: r.rec}
+			wsm := controller.NewWorkspaceManager(r.sub.Client(), controller.WorkspaceManagerOptions{
+				Locker: r.locker, Store: st, SetupRunner: &testSetupRunner{},
+			})
+			tm := newTestTaskManager(r.sub)
+			tm.WorkspaceManager = wsm
+			srv := server.NewServer(st, tm, server.Options{Locker: r.locker, WorkspaceManager: wsm})
+			// A PostgreSQL store keeps the Workspace of an earlier run.
+			wsName := "tag-" + uuid.NewString()
+			_, err := srv.CreateWorkspace(ctx, &v1alpha1.CreateWorkspaceRequest{Workspace: &v1alpha1.Workspace{
+				Metadata: &v1alpha1.ObjectMeta{Name: wsName},
+				Spec:     &v1alpha1.WorkspaceSpec{Profile: prewarmProfile, Setup: &v1alpha1.WorkspaceSetup{Commands: []string{"true"}}},
+			}})
+			must(t, err)
+			// Without its tag, CreateTask builds the snapshot again.
+			tags, err := r.sub.Client().ListTags(ctx, "default")
+			must(t, err)
+			for _, tag := range tags {
+				must(t, r.sub.Client().DeleteTag(ctx, "default", tag.GetMetadata().GetName()))
+			}
+			// The tag belongs to the Workspace, so the loss of the task during
+			// its build must not stop the removal of the setup actor.
+			var n int
+			r.on("CreateTag", func(_ string, next func() (any, error)) (any, error) {
+				st.mu.Lock()
+				st.dispatchErr = conflict
+				st.mu.Unlock()
+				n = r.rec.len()
+				return next()
+			})
+			req := createRequest("tagged-" + wsName)
+			req.Task.Spec = &v1alpha1.TaskSpec{Workspace: &v1alpha1.WorkspaceRef{Name: wsName}}
+			if _, err := srv.CreateTask(ctx, req); status.Code(err) != codes.FailedPrecondition {
+				t.Errorf("CreateTask = %v, want FailedPrecondition", err)
+			}
+			if got := count(r.rec.since(n), "control:DeleteActor"); n == 0 || got != 1 {
+				t.Errorf("setup actor deletes = %d (CreateTag at %d), want 1", got, n)
 			}
 		})
 

@@ -530,9 +530,6 @@ func (m *TaskManager) deleteTaskTemplates(ctx context.Context, atespace, taskNam
 				delErr = nil
 				break
 			}
-			if errors.Is(delErr, substrate.ErrDispatchRefused) {
-				return delErr
-			}
 			select {
 			case <-ctx.Done():
 				delErr = ctx.Err()

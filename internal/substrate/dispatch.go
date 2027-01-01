@@ -37,7 +37,7 @@ type Dispatcher struct {
 	admit func(context.Context) error
 
 	mu        sync.Mutex
-	uncertain string // the first call whose result is unknown
+	uncertain string // a call whose result is unknown, or ""
 }
 
 // NewDispatcher returns a Dispatcher that sends an attempt only if admit
@@ -83,12 +83,10 @@ func (d *Dispatcher) Uncertain(call string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.uncertain == "" {
-		d.uncertain = call
-	}
+	d.uncertain = call
 }
 
-// UncertainCall returns the first call that Uncertain recorded, or "".
+// UncertainCall returns the last call that Uncertain recorded, or "".
 func (d *Dispatcher) UncertainCall() string {
 	if d == nil {
 		return ""
@@ -103,7 +101,7 @@ func (d *Dispatcher) UncertainCall() string {
 func dispatchInterceptor(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	d := DispatcherFrom(ctx)
 	name := method[strings.LastIndex(method, "/")+1:]
-	if d == nil || strings.HasPrefix(name, "Get") || strings.HasPrefix(name, "List") {
+	if strings.HasPrefix(name, "Get") || strings.HasPrefix(name, "List") {
 		return invoker(ctx, method, req, reply, cc, opts...)
 	}
 	if err := d.Dispatch(ctx); err != nil {
