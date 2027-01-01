@@ -222,7 +222,7 @@ func TestTaskOperationUnary(t *testing.T) {
 	t.Run("without dispatcher", func(t *testing.T) {
 		f := newFakeControl(t)
 		d, asked := admitUpTo(0)
-		ctx := substrate.WithoutDispatcher(substrate.WithDispatcher(context.Background(), d))
+		ctx := substrate.WithDispatcher(substrate.WithDispatcher(context.Background(), d), nil)
 		if err := f.Client().EnsureAtespace(ctx, "default"); err != nil {
 			t.Fatal(err)
 		}
