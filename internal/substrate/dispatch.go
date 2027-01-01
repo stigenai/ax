@@ -53,11 +53,6 @@ func WithDispatcher(ctx context.Context, d *Dispatcher) context.Context {
 	return context.WithValue(ctx, dispatcherKey{}, d)
 }
 
-// WithoutDispatcher returns a context for requests that no operation tracks.
-func WithoutDispatcher(ctx context.Context) context.Context {
-	return WithDispatcher(ctx, nil)
-}
-
 // DispatcherFrom returns the Dispatcher of ctx, or nil.
 func DispatcherFrom(ctx context.Context) *Dispatcher {
 	d, _ := ctx.Value(dispatcherKey{}).(*Dispatcher)
