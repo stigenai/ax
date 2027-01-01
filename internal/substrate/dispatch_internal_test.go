@@ -37,7 +37,7 @@ func TestDispatchInterceptorReadPrefixes(t *testing.T) {
 			sent = true
 			return nil
 		}
-		err := dispatchInterceptor(WithDispatcher(context.Background(), d), "/ateapi.Control/"+name, nil, nil, nil, invoker)
+		err := dispatchInterceptor(nil)(WithDispatcher(context.Background(), d), "/ateapi.Control/"+name, nil, nil, nil, invoker)
 		if sent != read || errors.Is(err, refused) == read {
 			t.Errorf("%s: sent = %v, err = %v, want read = %v", name, sent, err, read)
 		}

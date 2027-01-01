@@ -73,6 +73,7 @@ func (t tokenAuth) RequireTransportSecurity() bool {
 // Client wraps the Substrate Control API client.
 type Client struct {
 	conn    *grpc.ClientConn
+	tracked *grpc.ClientConn // conn without policy retries
 	control ateapipb.ControlClient
 }
 
@@ -145,16 +146,23 @@ func NewClientWithOptions(opts ClientOptions, extraDialOpts ...grpc.DialOption) 
 	}
 
 	// A retry policy can come from DNS. Its retries hide the result of an
-	// attempt from the interceptor. grpc-go still resends a stream that the
-	// server did not process.
-	dialOpts = append(dialOpts, grpc.WithChainUnaryInterceptor(dispatchInterceptor), grpc.WithDisableRetry())
+	// attempt from the interceptor, so tracked mutations use a connection
+	// without them. grpc-go still resends a stream that the server did not
+	// process.
+	tracked, err := grpc.NewClient(opts.Target, append(slices.Clip(dialOpts), grpc.WithDisableRetry())...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to Substrate control service at %s: %w", opts.Target, err)
+	}
+	dialOpts = append(dialOpts, grpc.WithChainUnaryInterceptor(dispatchInterceptor(tracked)))
 
 	conn, err := grpc.NewClient(opts.Target, dialOpts...)
 	if err != nil {
+		_ = tracked.Close()
 		return nil, fmt.Errorf("failed to connect to Substrate control service at %s: %w", opts.Target, err)
 	}
 	return &Client{
 		conn:    conn,
+		tracked: tracked,
 		control: ateapipb.NewControlClient(conn),
 	}, nil
 }
@@ -162,7 +170,7 @@ func NewClientWithOptions(opts ClientOptions, extraDialOpts ...grpc.DialOption) 
 // Close closes the gRPC connection.
 func (c *Client) Close() error {
 	if c.conn != nil {
-		return c.conn.Close()
+		return errors.Join(c.conn.Close(), c.tracked.Close())
 	}
 	return nil
 }
