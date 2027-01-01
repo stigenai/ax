@@ -299,33 +299,37 @@ func TestTaskOperationRouter(t *testing.T) {
 	})
 
 	// HTTP/2 sends a refused stream again by itself, so only an untracked
-	// request uses it.
-	for _, tracked := range []bool{true, false} {
-		t.Run(fmt.Sprintf("protocol tracked=%v", tracked), func(t *testing.T) {
-			var protocol atomic.Int32
-			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				protocol.Store(int32(r.ProtoMajor))
-			}))
-			srv.EnableHTTP2 = true
-			srv.StartTLS()
-			defer srv.Close()
-			tm, task := createdTask(t)
-			tm.RouterURL = srv.URL
-			for _, transport := range controller.ProbeTransports(tm) {
-				transport.TLSClientConfig.InsecureSkipVerify = true
+	// request uses it. One client serves both, and its untracked use must not
+	// change what a later tracked request offers.
+	t.Run("protocol", func(t *testing.T) {
+		var protocol atomic.Int32
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			protocol.Store(int32(r.ProtoMajor))
+		}))
+		srv.EnableHTTP2 = true
+		srv.StartTLS()
+		defer srv.Close()
+		tm, task := createdTask(t)
+		tm.RouterURL = srv.URL
+		for _, transport := range controller.ProbeTransports(tm) {
+			transport.TLSClientConfig.InsecureSkipVerify = true
+		}
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+			want int32
+		}{
+			{name: "untracked", ctx: context.Background(), want: 2},
+			{name: "tracked", ctx: substrate.WithDispatcher(context.Background(), admitUpTo(100)), want: 1},
+		} {
+			if err := tm.Resume(tc.ctx, task, nil); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
 			}
-			ctx, want := context.Background(), int32(2)
-			if tracked {
-				ctx, want = substrate.WithDispatcher(ctx, admitUpTo(100)), 1
+			if got := protocol.Load(); got != tc.want {
+				t.Errorf("%s: HTTP/%d, want HTTP/%d", tc.name, got, tc.want)
 			}
-			if err := tm.Resume(ctx, task, nil); err != nil {
-				t.Fatal(err)
-			}
-			if got := protocol.Load(); got != want {
-				t.Errorf("HTTP/%d, want HTTP/%d", got, want)
-			}
-		})
-	}
+		}
+	})
 
 	t.Run("untracked", func(t *testing.T) {
 		router, err := resume(t, nil, nil)
