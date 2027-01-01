@@ -22,12 +22,14 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/ax/internal/controller"
 	"github.com/google/ax/internal/server"
 	"github.com/google/ax/internal/store"
+	"github.com/google/ax/internal/substrate"
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -169,11 +171,11 @@ func TestTaskOperationWrites(t *testing.T) {
 			}
 		})
 
-		t.Run("workspace tag", func(t *testing.T) {
-			r := newRig(t)
+		// A Workspace without its tag makes CreateTask build the snapshot again.
+		untagged := func(t *testing.T, r *rig, runner *testSetupRunner) (*server.Server, *spyStore, *v1alpha1.CreateTaskRequest) {
 			st := &spyStore{backend: open(t), rec: r.rec}
 			wsm := controller.NewWorkspaceManager(r.sub.Client(), controller.WorkspaceManagerOptions{
-				Locker: r.locker, Store: st, SetupRunner: &testSetupRunner{},
+				Locker: r.locker, Store: st, SetupRunner: runner,
 			})
 			tm := newTestTaskManager(r.sub)
 			tm.WorkspaceManager = wsm
@@ -185,14 +187,25 @@ func TestTaskOperationWrites(t *testing.T) {
 				Spec:     &v1alpha1.WorkspaceSpec{Profile: prewarmProfile, Setup: &v1alpha1.WorkspaceSetup{Commands: []string{"true"}}},
 			}})
 			must(t, err)
-			// Without its tag, CreateTask builds the snapshot again.
 			tags, err := r.sub.Client().ListTags(ctx, "default")
 			must(t, err)
 			for _, tag := range tags {
 				must(t, r.sub.Client().DeleteTag(ctx, "default", tag.GetMetadata().GetName()))
 			}
-			// The tag belongs to the Workspace, so the loss of the task during
-			// its build must not stop the build.
+			req := createRequest("tagged-" + wsName)
+			req.Task.Spec = &v1alpha1.TaskSpec{Workspace: &v1alpha1.WorkspaceRef{Name: wsName}}
+			return srv, st, req
+		}
+
+		t.Run("workspace tag", func(t *testing.T) {
+			r := newRig(t)
+			var tracked atomic.Bool
+			srv, st, req := untagged(t, r, &testSetupRunner{fn: func(ctx context.Context, _, _ string) error {
+				tracked.Store(substrate.DispatcherFrom(ctx) != nil)
+				return nil
+			}})
+			// The build is a part of CreateTask, so the loss of the task during
+			// it stops each later send.
 			var n int
 			r.on("SuspendActor", func(_ string, next func() (any, error)) (any, error) {
 				st.mu.Lock()
@@ -201,13 +214,41 @@ func TestTaskOperationWrites(t *testing.T) {
 				n = r.rec.len()
 				return next()
 			})
-			req := createRequest("tagged-" + wsName)
-			req.Task.Spec = &v1alpha1.TaskSpec{Workspace: &v1alpha1.WorkspaceRef{Name: wsName}}
 			if _, err := srv.CreateTask(ctx, req); status.Code(err) != codes.FailedPrecondition {
 				t.Errorf("CreateTask = %v, want FailedPrecondition", err)
 			}
-			if got := count(r.rec.since(n), "control:CreateTag"); n == 0 || got != 1 {
-				t.Errorf("tags sent after the loss = %d (loss at %d), want 1", got, n)
+			if !tracked.Load() {
+				t.Error("the setup runner got no dispatcher")
+			}
+			if n == 0 {
+				t.Fatal("the build sent no SuspendActor")
+			}
+			after := r.rec.since(n)
+			if got := count(after, "control:CreateTag"); got != 0 {
+				t.Errorf("tags sent after the loss = %d, want 0", got)
+			}
+			// The cleanup of the setup actor is outside the operation. A new
+			// setup actor would be a second delete.
+			if got := count(after, "control:DeleteActor"); got != 1 {
+				t.Errorf("setup actor cleanups = %d, want 1 (%v)", got, after)
+			}
+		})
+
+		t.Run("workspace tag lost reply", func(t *testing.T) {
+			r := newRig(t)
+			srv, st, req := untagged(t, r, &testSetupRunner{})
+			log := captureLog(t)
+			finished := count(r.rec.since(0), "finish")
+			// The second setup attempt succeeds, and does not settle the first.
+			r.loseReply("SuspendActor", codes.Internal)
+			if _, err := srv.CreateTask(ctx, req); err != nil {
+				t.Errorf("CreateTask = %v, want success", err)
+			}
+			if got := count(r.rec.since(0), "finish") - finished; got != 0 || len(warnings(log)) != 1 {
+				t.Errorf("finishes = %d, warnings = %q, want 0 and 1", got, warnings(log))
+			}
+			if len(st.untokened) != 0 {
+				t.Errorf("calls without the admitted operation: %v", st.untokened)
 			}
 		})
 

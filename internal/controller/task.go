@@ -209,8 +209,7 @@ func (m *TaskManager) ensureSubstrateResources(ctx context.Context, task *v1alph
 		if gwName := ws.GetSpec().GetSetup().GetGateway().GetName(); gwName != "" && m.GatewayStore != nil {
 			setupGW, _ = m.GatewayStore.GetGateway(ctx, atespace, gwName)
 		}
-		// The tag belongs to the Workspace, not to this task's operation.
-		sourceTag, err = m.WorkspaceManager.EnsureSnapshotTag(substrate.WithoutDispatcher(ctx), ws, effective, setupGW)
+		sourceTag, err = m.WorkspaceManager.EnsureSnapshotTag(ctx, ws, effective, setupGW)
 		if err != nil {
 			return fmt.Errorf("resolving workspace snapshot tag: %w", err)
 		}
