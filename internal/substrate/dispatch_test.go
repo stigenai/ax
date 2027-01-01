@@ -125,7 +125,74 @@ func TestTaskOperationResend(t *testing.T) {
 func TestTaskOperationPolicyRetry(t *testing.T) {
 	const policy = `{"methodConfig":[{"name":[{"service":"substrate.ateapi.v1.Control"}],"retryPolicy":{
 		"maxAttempts":2,"initialBackoff":"0.01s","maxBackoff":"0.01s","backoffMultiplier":1,
-		"retryableStatusCodes":["UNAVAILABLE"]}}]}`
+		"retryableStatusCodes":["UNAVAILABLE","RESOURCE_EXHAUSTED"]}}]}`
+	// start serves a fake that answers the first send of each call with code,
+	// after it processed the request.
+	start := func(t *testing.T, code codes.Code) (*substratetest.Server, *substrate.Client, *atomic.Int32) {
+		fake := substratetest.NewServer(t)
+		setActor(&fakeControl{Server: fake}, ateapipb.ActorState_ACTOR_STATE_RUNNING)
+		sends := new(atomic.Int32)
+		srv := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+			res, err := next(ctx, req)
+			if sends.Add(1) == 1 {
+				return nil, status.Error(code, "injected")
+			}
+			return res, err
+		}))
+		ateapipb.RegisterControlServer(srv, fake)
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(srv.Stop)
+		client, err := substrate.NewClientWithOptions(substrate.ClientOptions{Target: l.Addr().String(), Plaintext: true},
+			grpc.WithDefaultServiceConfig(policy))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		return fake, client, sends
+	}
+	// Only a tracked mutation loses the policy retries. The client does not
+	// retry RESOURCE_EXHAUSTED itself.
+	tracked := func() context.Context {
+		d, _ := admitUpTo(100)
+		return substrate.WithDispatcher(context.Background(), d)
+	}
+	for _, tc := range []struct {
+		name string
+		call func(*substrate.Client) error
+	}{
+		{"untracked read", func(c *substrate.Client) error {
+			_, err := c.GetTag(context.Background(), "default", "tag")
+			return err
+		}},
+		{"tracked read", func(c *substrate.Client) error {
+			_, err := c.GetTag(tracked(), "default", "tag")
+			return err
+		}},
+		{"untracked mutation", func(c *substrate.Client) error {
+			return c.DeleteTag(context.Background(), "default", "tag")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, client, sends := start(t, codes.ResourceExhausted)
+			setActor(&fakeControl{Server: fake}, ateapipb.ActorState_ACTOR_STATE_SUSPENDED)
+			if _, err := fake.CreateTag(context.Background(), &ateapipb.CreateTagRequest{Tag: &ateapipb.Tag{
+				Metadata:    &ateapipb.ResourceMetadata{Atespace: "default", Name: "tag"},
+				SourceActor: &ateapipb.ObjectRef{Atespace: "default", Name: "task"},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.call(client); err != nil {
+				t.Errorf("call = %v, want the policy retry to succeed", err)
+			}
+			if got := sends.Load(); got != 2 {
+				t.Errorf("sends = %d, want 2", got)
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name  string
 		admit int
@@ -135,31 +202,9 @@ func TestTaskOperationPolicyRetry(t *testing.T) {
 		{name: "retry refused", admit: 1, err: substrate.ErrDispatchRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := substratetest.NewServer(t)
-			setActor(&fakeControl{Server: fake}, ateapipb.ActorState_ACTOR_STATE_RUNNING)
-			var sends atomic.Int32
-			srv := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-				res, err := next(ctx, req)
-				if sends.Add(1) == 1 {
-					return nil, status.Error(codes.Unavailable, "injected")
-				}
-				return res, err
-			}))
-			ateapipb.RegisterControlServer(srv, fake)
-			l, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			go func() { _ = srv.Serve(l) }()
-			t.Cleanup(srv.Stop)
-			client, err := substrate.NewClientWithOptions(substrate.ClientOptions{Target: l.Addr().String(), Plaintext: true},
-				grpc.WithDefaultServiceConfig(policy))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = client.Close() })
+			_, client, sends := start(t, codes.Unavailable)
 			d, asked := admitUpTo(tc.admit)
-			err = client.SuspendActor(substrate.WithDispatcher(context.Background(), d), "default", "task")
+			err := client.SuspendActor(substrate.WithDispatcher(context.Background(), d), "default", "task")
 			if !errors.Is(err, tc.err) {
 				t.Errorf("SuspendActor = %v, want %v", err, tc.err)
 			}
