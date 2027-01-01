@@ -144,7 +144,10 @@ func NewClientWithOptions(opts ClientOptions, extraDialOpts ...grpc.DialOption) 
 		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(tokenAuth{tokenFile: opts.TokenFile}))
 	}
 
-	dialOpts = append(dialOpts, grpc.WithChainUnaryInterceptor(dispatchInterceptor))
+	// A retry policy can come from DNS. Its retries hide the result of an
+	// attempt from the interceptor. grpc-go still resends a stream that the
+	// server did not process.
+	dialOpts = append(dialOpts, grpc.WithChainUnaryInterceptor(dispatchInterceptor), grpc.WithDisableRetry())
 
 	conn, err := grpc.NewClient(opts.Target, dialOpts...)
 	if err != nil {

@@ -20,12 +20,14 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/ax/internal/substrate"
 	"github.com/google/ax/internal/substrate/substratetest"
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -115,6 +117,59 @@ func TestTaskOperationResend(t *testing.T) {
 	// The peer did not process the only send, so nothing can take effect.
 	if call := d.UncertainCall(); call != "" {
 		t.Errorf("uncertain call = %q, want none", call)
+	}
+}
+
+// A retry policy can come from DNS. gRPC must not retry a processed call,
+// because the result of the first send stays unknown.
+func TestTaskOperationPolicyRetry(t *testing.T) {
+	const policy = `{"methodConfig":[{"name":[{"service":"substrate.ateapi.v1.Control"}],"retryPolicy":{
+		"maxAttempts":2,"initialBackoff":"0.01s","maxBackoff":"0.01s","backoffMultiplier":1,
+		"retryableStatusCodes":["UNAVAILABLE"]}}]}`
+	for _, tc := range []struct {
+		name  string
+		admit int
+		err   error
+	}{
+		{name: "retry succeeds", admit: 2},
+		{name: "retry refused", admit: 1, err: substrate.ErrDispatchRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := substratetest.NewServer(t)
+			setActor(&fakeControl{Server: fake}, ateapipb.ActorState_ACTOR_STATE_RUNNING)
+			var sends atomic.Int32
+			srv := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+				res, err := next(ctx, req)
+				if sends.Add(1) == 1 {
+					return nil, status.Error(codes.Unavailable, "injected")
+				}
+				return res, err
+			}))
+			ateapipb.RegisterControlServer(srv, fake)
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = srv.Serve(l) }()
+			t.Cleanup(srv.Stop)
+			client, err := substrate.NewClientWithOptions(substrate.ClientOptions{Target: l.Addr().String(), Plaintext: true},
+				grpc.WithDefaultServiceConfig(policy))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			d, asked := admitUpTo(tc.admit)
+			err = client.SuspendActor(substrate.WithDispatcher(context.Background(), d), "default", "task")
+			if !errors.Is(err, tc.err) {
+				t.Errorf("SuspendActor = %v, want %v", err, tc.err)
+			}
+			if got := int(sends.Load()); got != tc.admit || *asked != 2 {
+				t.Errorf("sends = %d, dispatches = %d, want %d and 2", got, *asked, tc.admit)
+			}
+			if got := d.UncertainCall(); got != "SuspendActor" {
+				t.Errorf("uncertain call = %q, want SuspendActor", got)
+			}
+		})
 	}
 }
 
