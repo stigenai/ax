@@ -2,7 +2,10 @@ load("@rules_go//go:def.bzl", "go_library")
 
 go_library(
     name = "substratetest",
-    srcs = ["server.go"],
+    srcs = [
+        "refuse.go",
+        "server.go",
+    ],
     importpath = "github.com/google/ax/internal/substrate/substratetest",
     visibility = ["//:__subpackages__"],
     deps = [

@@ -131,6 +131,10 @@ func newProbeHTTPClient() *http.Client {
 		}
 	}
 	transport.TLSClientConfig = tlsCfg
+	// HTTP/2 sends a refused stream again inside Do, with no dispatch.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	transport.Protocols = protocols
 	// On a reused connection the transport resends a GET on its own, with no
 	// dispatch.
 	// ponytail: one handshake per probe; track connection reuse per request if

@@ -746,11 +746,11 @@ Entries are in stack order, the same order as the commits.
 
 **Upstream files edited:** `internal/server/server.go`, `internal/server/status_test.go`, `internal/controller/task.go`, `internal/controller/actorhttp.go`, `internal/substrate/client.go`, `internal/substrate/substratetest/server.go`, `internal/metadata/server.go`, `internal/store/store.go`, and the `BUILD.bazel` files of these packages.
 
-**New files:** `internal/substrate/dispatch.go`, and the `dispatch_test.go` and `operation*_test.go` files.
+**New files:** `internal/substrate/dispatch.go`, `internal/substrate/substratetest/refuse.go`, `internal/controller/export_test.go`, and the `dispatch_test.go`, `dispatch_internal_test.go` and `operation*_test.go` files.
 
-**Tests:** `TestTaskOperation*`, `TestSnapshotConcurrentResumeDelete`, `TestSnapshotTaskRecreation` and `TestRunnerResponseHeader`. The PostgreSQL subtests need `AX_TEST_POSTGRES_URL`.
+**Tests:** `TestTaskOperation*`, `TestDispatchInterceptorReadPrefixes`, `TestSnapshotConcurrentResumeDelete`, `TestSnapshotTaskRecreation` and `TestRunnerResponseHeader`. The PostgreSQL subtests need `AX_TEST_POSTGRES_URL`.
 
-**Notes:** `CreateTask`, `DeleteTask`, `SuspendTask` and `ResumeTask` admit one operation each. These methods check the token before each Substrate mutation, runner request and task write. The build of a Workspace snapshot tag is outside the operation. A caller that lost the name gets `FailedPrecondition`. If the result of a request is unknown, ax-server keeps the operation row and logs one warning with `atespace`, `task`, `token` and `method`. Do not remove such a row because of its age. The request can still take effect. A retained row stops `ReserveSnapshot` of that name.
+**Notes:** `CreateTask`, `DeleteTask`, `SuspendTask` and `ResumeTask` admit one operation each. These methods check the token before each Substrate mutation, runner request and task write. The build of a Workspace snapshot tag is outside the operation. grpc-go can send a refused stream again inside one call, so ax-server checks the token for that send too. The runner client uses HTTP/1.1 only, because HTTP/2 sends a refused stream again with no check. A caller that lost the name gets `FailedPrecondition`. If the result of a request is unknown, ax-server keeps the operation row and logs one warning with `atespace`, `task`, `token` and `method`. Do not remove such a row because of its age. The request can still take effect. A retained row stops `ReserveSnapshot` of that name.
 
 The runner adds the header `X-AX-Runner: 1` to its replies. A reply from an older runner, other than a 2xx or a 4xx (not 408), leaves the operation open. Use the new runner image first. Stop all old ax-server replicas before you rely on the checks.
 

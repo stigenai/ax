@@ -96,6 +96,26 @@ func (d *Dispatcher) UncertainCall() string {
 	return d.uncertain
 }
 
+// resendCheck checks the resends of one call. grpc-go sends a refused stream
+// again without a new pass through the interceptors, but it asks the
+// credentials of the call for each stream.
+type resendCheck struct {
+	d       *Dispatcher
+	streams int
+	refused error
+}
+
+func (r *resendCheck) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
+	// The interceptor already checked the first stream.
+	if r.streams++; r.streams == 1 {
+		return nil, nil
+	}
+	r.refused = r.d.Dispatch(ctx)
+	return nil, r.refused
+}
+
+func (r *resendCheck) RequireTransportSecurity() bool { return false }
+
 // dispatchInterceptor checks each unary attempt, except reads, with the
 // Dispatcher of its context.
 func dispatchInterceptor(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
@@ -107,7 +127,16 @@ func dispatchInterceptor(ctx context.Context, method string, req, reply any, cc 
 	if err := d.Dispatch(ctx); err != nil {
 		return err
 	}
+	var resend *resendCheck
+	if d != nil {
+		resend = &resendCheck{d: d}
+		opts = append(opts, grpc.PerRPCCredentials(resend))
+	}
 	err := invoker(ctx, method, req, reply, cc, opts...)
+	if resend != nil && resend.refused != nil {
+		// grpc-go resends only a stream that the server did not process.
+		return resend.refused
+	}
 	// These codes say that the server is done with the request. After each
 	// other code the request can still take effect.
 	switch status.Code(err) {

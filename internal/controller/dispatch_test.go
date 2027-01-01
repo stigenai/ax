@@ -16,6 +16,7 @@ package controller_test
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -78,15 +79,10 @@ func (f *fakeRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(reply.status)
 }
 
-// resume creates a task and resumes it through a router that gives replies,
-// with dispatcher d. A nil d tracks nothing.
-func resume(t *testing.T, replies map[string][]routerReply, d *substrate.Dispatcher) (*fakeRouter, error) {
+// createdTask returns a task that a new TaskManager created.
+func createdTask(t *testing.T) (*controller.TaskManager, *v1alpha1.Task) {
 	t.Helper()
-	router := &fakeRouter{replies: replies}
-	srv := httptest.NewServer(router)
-	t.Cleanup(srv.Close)
 	tm := controller.NewTaskManager(substratetest.NewServer(t).Client())
-	tm.RouterURL = srv.URL
 	tm.WorkspaceReadyTimeout = 5 * time.Second
 	task := &v1alpha1.Task{
 		Metadata: &v1alpha1.ObjectMeta{Name: "task", Atespace: "default"},
@@ -95,6 +91,18 @@ func resume(t *testing.T, replies map[string][]routerReply, d *substrate.Dispatc
 	if err := tm.Create(context.Background(), task, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	return tm, task
+}
+
+// resume creates a task and resumes it through a router that gives replies,
+// with dispatcher d. A nil d tracks nothing.
+func resume(t *testing.T, replies map[string][]routerReply, d *substrate.Dispatcher) (*fakeRouter, error) {
+	t.Helper()
+	router := &fakeRouter{replies: replies}
+	srv := httptest.NewServer(router)
+	t.Cleanup(srv.Close)
+	tm, task := createdTask(t)
+	tm.RouterURL = srv.URL
 	ctx := context.Background()
 	if d != nil {
 		ctx = substrate.WithDispatcher(ctx, d)
@@ -185,6 +193,40 @@ func TestTaskOperationRouter(t *testing.T) {
 				}
 			})
 		}
+	}
+
+	// The router offers HTTP/2, where a client can send a refused stream again
+	// by itself. No dispatch permits that send.
+	for _, tc := range []struct {
+		name  string
+		ok    int32 // requests that succeed before the router refuses
+		admit int
+	}{
+		{name: "POST", ok: 0, admit: 2},
+		{name: "GET", ok: 1, admit: 3},
+	} {
+		t.Run("refused stream "+tc.name, func(t *testing.T) {
+			certs := httptest.NewTLSServer(nil)
+			defer certs.Close()
+			l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+				Certificates: certs.TLS.Certificates,
+				NextProtos:   []string{"h2", "http/1.1"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := substratetest.RefuseStreams(t, l, tc.ok)
+			tm, task := createdTask(t)
+			tm.RouterURL = "https://" + l.Addr().String()
+			controller.ProbeTransport(tm).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			err = tm.Resume(substrate.WithDispatcher(context.Background(), admitUpTo(tc.admit)), task, nil)
+			if !errors.Is(err, substrate.ErrDispatchRefused) {
+				t.Errorf("Resume = %v, want a refused dispatch", err)
+			}
+			if sends := got.Load() - tc.ok; sends != 1 {
+				t.Errorf("refused sends = %d, want 1", sends)
+			}
+		})
 	}
 
 	t.Run("untracked", func(t *testing.T) {
