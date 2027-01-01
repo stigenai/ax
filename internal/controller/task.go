@@ -112,7 +112,8 @@ func (m *TaskManager) Client() *substrate.Client {
 }
 
 func newProbeHTTPClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	base := http.DefaultTransport.(*http.Transport)
+	transport, tracked := base.Clone(), base.Clone()
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		ServerName: defaultRouterServerName,
@@ -130,22 +131,46 @@ func newProbeHTTPClient() *http.Client {
 			tlsCfg.RootCAs = pool
 		}
 	}
-	transport.TLSClientConfig = tlsCfg
+	// Each transport gets its own config, because the first use of an HTTP/2
+	// transport adds "h2" to the protocols that it offers.
+	transport.TLSClientConfig, tracked.TLSClientConfig = tlsCfg, tlsCfg.Clone()
 	// HTTP/2 sends a refused stream again inside Do, with no dispatch.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
-	transport.Protocols = protocols
+	tracked.Protocols = protocols
 	// On a reused connection the transport resends a GET on its own, with no
 	// dispatch.
 	// ponytail: one handshake per probe; track connection reuse per request if
 	// that costs too much.
-	transport.DisableKeepAlives = true
+	tracked.DisableKeepAlives = true
 	return &http.Client{
 		Timeout:   2 * time.Second,
-		Transport: transport,
-		// A redirect would send a request that no dispatch permitted.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: probeTransport{tracked: tracked, untracked: transport},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// A redirect would send a request that no dispatch permitted.
+			if substrate.DispatcherFrom(req.Context()) != nil {
+				return http.ErrUseLastResponse
+			}
+			// The limit of the default policy, which this function replaces.
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		},
 	}
+}
+
+// probeTransport sends a request that an operation tracks on a transport that
+// never sends it a second time.
+type probeTransport struct {
+	tracked, untracked *http.Transport
+}
+
+func (p probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if substrate.DispatcherFrom(req.Context()) != nil {
+		return p.tracked.RoundTrip(req)
+	}
+	return p.untracked.RoundTrip(req)
 }
 
 // ensureSubstrateResources resolves the effective Profile and makes sure the
