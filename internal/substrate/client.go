@@ -144,6 +144,8 @@ func NewClientWithOptions(opts ClientOptions, extraDialOpts ...grpc.DialOption) 
 		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(tokenAuth{tokenFile: opts.TokenFile}))
 	}
 
+	dialOpts = append(dialOpts, grpc.WithChainUnaryInterceptor(dispatchInterceptor))
+
 	conn, err := grpc.NewClient(opts.Target, dialOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to Substrate control service at %s: %w", opts.Target, err)
@@ -728,10 +730,19 @@ func (c *Client) DeleteActor(ctx context.Context, atespace, actorName string) er
 		},
 	}
 
+	// Substrate accepted the delete, which ends only when the actor is gone.
+	gone := false
+	defer func() {
+		if !gone {
+			DispatcherFrom(ctx).Uncertain("DeleteActor")
+		}
+	}()
+
 	// Fast path: check if the actor was deleted synchronously.
 	_, err = c.control.GetActor(ctx, getReq)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
+			gone = true
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -750,6 +761,7 @@ func (c *Client) DeleteActor(ctx context.Context, atespace, actorName string) er
 			_, err := c.control.GetActor(ctx, getReq)
 			if err != nil {
 				if status.Code(err) == codes.NotFound {
+					gone = true
 					return nil
 				}
 				if ctx.Err() != nil {
