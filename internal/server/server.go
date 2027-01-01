@@ -574,7 +574,16 @@ func substrateError(err error, msg string) error {
 	case status.Code(err) == codes.ResourceExhausted:
 		code = codes.ResourceExhausted
 	}
-	return status.Errorf(code, "%s: %v", msg, err)
+	return status.Errorf(code, "%s: %v", msg, withoutConflictDetail(err))
+}
+
+// withoutConflictDetail returns the bare store.ErrTaskConflict for an error
+// that wraps it, because the store's text can name the operation token.
+func withoutConflictDetail(err error) error {
+	if errors.Is(err, store.ErrTaskConflict) {
+		return store.ErrTaskConflict
+	}
+	return err
 }
 
 // storeError returns err from a task write as a gRPC status error prefixed with
@@ -585,7 +594,7 @@ func storeError(err error, msg string) error {
 	if errors.Is(err, store.ErrTaskConflict) {
 		code = codes.FailedPrecondition
 	}
-	return status.Errorf(code, "%s: %v", msg, err)
+	return status.Errorf(code, "%s: %v", msg, withoutConflictDetail(err))
 }
 
 // finishTimeout bounds the store call that ends a task operation.
@@ -598,6 +607,11 @@ const finishTimeout = 5 * time.Second
 func (s *Server) admitTask(ctx context.Context, method string, op store.TaskOperation) (held context.Context, finish func(), err error) {
 	op.Token = uuid.NewString()
 	if err := s.store.BeginTaskOperation(ctx, op); err != nil {
+		// The store's error can name the token, so the caller does not get it.
+		slog.Warn("could not admit task operation", "atespace", op.Atespace, "task", op.TaskName, "method", method, "error", err)
+		if !errors.Is(err, store.ErrTaskConflict) {
+			err = errors.New("store error")
+		}
 		return nil, nil, storeError(err, "admitting task operation")
 	}
 	d := substrate.NewDispatcher(func(ctx context.Context) error {
@@ -770,7 +784,7 @@ func (s *Server) deleteTask(ctx context.Context, task *v1alpha1.Task) error {
 			return status.Error(codes.DeadlineExceeded, err.Error())
 		}
 		if errors.Is(err, store.ErrTaskConflict) {
-			return status.Errorf(codes.FailedPrecondition, "cleaning up substrate resources for task %s/%s: %v", atespace, name, err)
+			return status.Errorf(codes.FailedPrecondition, "cleaning up substrate resources for task %s/%s: %v", atespace, name, store.ErrTaskConflict)
 		}
 		if st, ok := status.FromError(err); ok && st.Code() != codes.Unknown {
 			return err
