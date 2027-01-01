@@ -149,6 +149,7 @@ type spyStore struct {
 	finishErr   error
 	finishLimit time.Duration // time that Finish got, if its context was live
 	untokened   []string      // writes and dispatches without the admitted token
+	lastWrite   string
 }
 
 // check records a call that does not carry the admitted operation.
@@ -165,6 +166,7 @@ func (s *spyStore) write(ctx context.Context, what string, write func() error) e
 	s.rec.add("write")
 	s.check(ctx, what)
 	s.mu.Lock()
+	s.lastWrite = what
 	fail, lostAck := s.writeErr, s.lostAck
 	s.mu.Unlock()
 	if fail != nil && !lostAck {
@@ -258,6 +260,9 @@ func (l *lossyLocker) Lock(ctx context.Context, kind, atespace, name string) (co
 		unlock()
 	})
 	if kind == "task" {
+		if l.rec != nil {
+			l.rec.add("lock")
+		}
 		l.mu.Lock()
 		l.last = func(cancel bool) {
 			if cancel {
@@ -536,8 +541,9 @@ func TestTaskOperationAdmission(t *testing.T) {
 						t.Errorf("token %q is not a UUID: %v", op.Token, err)
 					}
 					begin := slices.Index(events, "begin")
-					if read := slices.Index(events, "read"); read < 0 || read > begin {
-						t.Errorf("events = %v, want the stored read before Begin", events)
+					lock, read := slices.Index(events, "lock"), slices.Index(events, "read")
+					if lock < 0 || read < lock || begin < read {
+						t.Errorf("events = %v, want the lock, the stored read, then Begin", events)
 					}
 					if before := effects(events[:begin]); len(before) > 0 {
 						t.Errorf("effects before Begin: %v", before)
@@ -553,6 +559,28 @@ func TestTaskOperationAdmission(t *testing.T) {
 						uid = storedTask(t, st, name).GetMetadata().GetUid()
 					}
 					checkAdmitted(t, name, uid)
+				})
+				t.Run("fresh token", func(t *testing.T) {
+					name := seed(t, "fresh")
+					var tokens []string
+					for range 2 {
+						_, ops, err := run(name)
+						must(t, err)
+						if len(ops) != 1 {
+							t.Fatalf("Begin calls = %d, want 1", len(ops))
+						}
+						tokens = append(tokens, ops[0].Token)
+						// Make the same call of the same name possible again.
+						switch method {
+						case "CreateTask":
+							call(t, srv, "DeleteTask", name)
+						case "DeleteTask":
+							call(t, srv, "CreateTask", name)
+						}
+					}
+					if tokens[0] == tokens[1] {
+						t.Errorf("two %s calls used the token %q", method, tokens[0])
+					}
 				})
 				if !create {
 					t.Run("legacy task without UID", func(t *testing.T) {
@@ -759,6 +787,8 @@ func TestSnapshotTaskRecreation(t *testing.T) {
 		}{
 			{"stale dispatch", "DeleteTask", "DeleteActor", false, lateAbort},
 			{"stale update", "ResumeTask", "ResumeActor", true, lateResult},
+			// The Control reply is a success, so only the status write is left.
+			{"stale status write", "SuspendTask", "SuspendActor", true, lateResult},
 			// New tasks share a template, so these two run as legacy tasks,
 			// which have templates of their own.
 			{"stale template removal", "DeleteTask", "ListActorTemplates", true, templates("stale-template-removal-tmpl-00000000")},
@@ -767,7 +797,7 @@ func TestSnapshotTaskRecreation(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := newRig(t)
-				a, _ := r.server(open)
+				a, ast := r.server(open)
 				b, st := r.server(open)
 				name := strings.ReplaceAll(tc.name, " ", "-")
 				call(t, a, "CreateTask", name)
@@ -791,8 +821,12 @@ func TestSnapshotTaskRecreation(t *testing.T) {
 				if err := release(); status.Code(err) != codes.FailedPrecondition {
 					t.Errorf("stale %s = %v, want FailedPrecondition", tc.method, err)
 				}
-				if events := r.rec.since(n); requests(events) != 0 {
+				events := r.rec.since(n)
+				if requests(events) != 0 {
 					t.Errorf("stale requests after release: %v", events)
+				}
+				if tc.name == "stale status write" && (count(events, "write") != 1 || ast.lastWrite != "UpdateTaskStatus") {
+					t.Errorf("stale writes = %v, last %s, want one UpdateTaskStatus", events, ast.lastWrite)
 				}
 				assertStored(t, st, want)
 				if _, ok := r.sub.Actor("default", name); !ok {
