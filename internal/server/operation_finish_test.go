@@ -273,8 +273,11 @@ func TestTaskOperationFinish(t *testing.T) {
 				set  func(r *rig, st *spyStore)
 				// rpc is the call that method makes first, which the cases fail.
 				finishes, warnings int
+				// cancel ends the request context before Finish.
+				cancel bool
 			}{
 				{name: "success", finishes: 1},
+				{name: "request cancelled", set: func(_ *rig, st *spyStore) { st.dispatchErr = store.ErrTaskConflict }, finishes: 1, cancel: true},
 				{name: "definitive error", set: func(r *rig, _ *spyStore) { r.fail(firstCall[method], codes.InvalidArgument) }, finishes: 1},
 				{name: "unknown result", set: func(r *rig, _ *spyStore) { r.fail(firstCall[method], codes.Internal) }, warnings: 1},
 				{name: "finish fails", set: func(_ *rig, st *spyStore) { st.finishErr = errors.New("database is down") }, finishes: 1, warnings: 1},
@@ -289,7 +292,16 @@ func TestTaskOperationFinish(t *testing.T) {
 					}
 					n, begun := r.rec.len(), len(st.begun)
 					st.finishLimit = 0
+					ctx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					if tc.cancel {
+						st.onRefuse = cancel
+					}
 					_ = taskCalls[method](ctx, srv, name)
+					if tc.cancel && ctx.Err() == nil {
+						t.Fatal("the request context is live")
+					}
+					ctx = context.Background()
 					events := r.rec.since(n)
 					if got := count(events, "finish"); got != tc.finishes {
 						t.Errorf("Finish calls = %d, want %d", got, tc.finishes)
@@ -303,6 +315,12 @@ func TestTaskOperationFinish(t *testing.T) {
 						}
 					}
 					got := warnings(log)
+					if tc.cancel {
+						// The handler also logs the refused dispatch.
+						got = slices.DeleteFunc(got, func(line string) bool {
+							return !strings.Contains(line, `msg="could not finish task operation"`)
+						})
+					}
 					if len(got) != tc.warnings {
 						t.Fatalf("warnings = %v, want %d", got, tc.warnings)
 					}
