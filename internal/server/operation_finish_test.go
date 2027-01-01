@@ -192,9 +192,9 @@ func TestTaskOperationWrites(t *testing.T) {
 				must(t, r.sub.Client().DeleteTag(ctx, "default", tag.GetMetadata().GetName()))
 			}
 			// The tag belongs to the Workspace, so the loss of the task during
-			// its build must not stop the removal of the setup actor.
+			// its build must not stop the build.
 			var n int
-			r.on("CreateTag", func(_ string, next func() (any, error)) (any, error) {
+			r.on("SuspendActor", func(_ string, next func() (any, error)) (any, error) {
 				st.mu.Lock()
 				st.dispatchErr = conflict
 				st.mu.Unlock()
@@ -206,8 +206,8 @@ func TestTaskOperationWrites(t *testing.T) {
 			if _, err := srv.CreateTask(ctx, req); status.Code(err) != codes.FailedPrecondition {
 				t.Errorf("CreateTask = %v, want FailedPrecondition", err)
 			}
-			if got := count(r.rec.since(n), "control:DeleteActor"); n == 0 || got != 1 {
-				t.Errorf("setup actor deletes = %d (CreateTag at %d), want 1", got, n)
+			if got := count(r.rec.since(n), "control:CreateTag"); n == 0 || got != 1 {
+				t.Errorf("tags sent after the loss = %d (loss at %d), want 1", got, n)
 			}
 		})
 
