@@ -131,9 +131,16 @@ func newProbeHTTPClient() *http.Client {
 		}
 	}
 	transport.TLSClientConfig = tlsCfg
+	// On a reused connection the transport resends a GET on its own, with no
+	// dispatch.
+	// ponytail: one handshake per probe; track connection reuse per request if
+	// that costs too much.
+	transport.DisableKeepAlives = true
 	return &http.Client{
 		Timeout:   2 * time.Second,
 		Transport: transport,
+		// A redirect would send a request that no dispatch permitted.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -360,6 +367,8 @@ func (m *TaskManager) Resume(ctx context.Context, task *v1alpha1.Task, ws *v1alp
 	default:
 		err = waitWorkspaceReady(pollCtx, m.httpClient, m.RouterURL, atespace, actorName, workspaceReadyPollInterval)
 		switch {
+		case errors.Is(err, substrate.ErrDispatchRefused):
+			return err
 		case err == nil:
 			workspaceReady = true
 		case errors.Is(err, errSetupFailed) && workspaceReady:

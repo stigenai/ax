@@ -1,0 +1,173 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/ax/internal/controller"
+	"github.com/google/ax/internal/substrate"
+	"github.com/google/ax/internal/substrate/substratetest"
+	"github.com/google/ax/pkg/apis/v1alpha1"
+)
+
+var errSuperseded = errors.New("superseded")
+
+// admitUpTo returns a Dispatcher that admits n attempts and refuses the rest.
+func admitUpTo(n int) *substrate.Dispatcher {
+	var mu sync.Mutex
+	return substrate.NewDispatcher(func(context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if n--; n < 0 {
+			return errSuperseded
+		}
+		return nil
+	})
+}
+
+// routerReply is one reply of the fake router. Status 0 drops the connection.
+type routerReply struct {
+	status int
+	marker string
+}
+
+type fakeRouter struct {
+	mu      sync.Mutex
+	sent    []string
+	replies map[string][]routerReply // by method; then 200
+}
+
+func (f *fakeRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.sent = append(f.sent, r.Method+" "+r.URL.Path)
+	reply := routerReply{status: http.StatusOK}
+	if q := f.replies[r.Method]; len(q) > 0 {
+		reply, f.replies[r.Method] = q[0], q[1:]
+	}
+	f.mu.Unlock()
+	if reply.status == 0 {
+		panic(http.ErrAbortHandler)
+	}
+	if reply.marker != "" {
+		w.Header().Set("X-AX-Runner", reply.marker)
+	}
+	if reply.status == http.StatusTemporaryRedirect {
+		w.Header().Set("Location", "/elsewhere")
+	}
+	w.WriteHeader(reply.status)
+}
+
+// resume creates a task and resumes it through a router that gives replies,
+// with dispatcher d. A nil d tracks nothing.
+func resume(t *testing.T, replies map[string][]routerReply, d *substrate.Dispatcher) (*fakeRouter, error) {
+	t.Helper()
+	router := &fakeRouter{replies: replies}
+	srv := httptest.NewServer(router)
+	t.Cleanup(srv.Close)
+	tm := controller.NewTaskManager(substratetest.NewServer(t).Client())
+	tm.RouterURL = srv.URL
+	tm.WorkspaceReadyTimeout = 5 * time.Second
+	task := &v1alpha1.Task{
+		Metadata: &v1alpha1.ObjectMeta{Name: "task", Atespace: "default"},
+		Spec:     &v1alpha1.TaskSpec{Profile: &v1alpha1.Profile{Image: "alpine"}},
+	}
+	if err := tm.Create(context.Background(), task, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if d != nil {
+		ctx = substrate.WithDispatcher(ctx, d)
+	}
+	return router, tm.Resume(ctx, task, nil)
+}
+
+func TestTaskOperationRouter(t *testing.T) {
+	const push, ready = "POST " + v1alpha1.RunnerTaskPath, "GET /readyz"
+
+	// One admission is for ResumeActor. The rest are for the router.
+	for _, tc := range []struct {
+		name    string
+		replies map[string][]routerReply
+		admit   int
+		want    []string
+	}{
+		{name: "push refused", admit: 1},
+		{name: "push retry refused", replies: map[string][]routerReply{"POST": {{status: 503}}}, admit: 2, want: []string{push}},
+		{name: "readiness refused", admit: 2, want: []string{push}},
+		{name: "readiness retry refused", replies: map[string][]routerReply{"GET": {{status: 503, marker: "1"}}}, admit: 3, want: []string{push, ready}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router, err := resume(t, tc.replies, admitUpTo(tc.admit))
+			if !errors.Is(err, errSuperseded) || !errors.Is(err, substrate.ErrDispatchRefused) {
+				t.Errorf("Resume = %v, want a refused dispatch", err)
+			}
+			if !slices.Equal(router.sent, tc.want) {
+				t.Errorf("sent = %v, want %v", router.sent, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		reply     routerReply
+		uncertain bool
+		refused   bool // the push fails for good
+	}{
+		{name: "200", reply: routerReply{status: 200}},
+		{name: "202", reply: routerReply{status: 202}},
+		{name: "400", reply: routerReply{status: 400}, refused: true},
+		{name: "408", reply: routerReply{status: 408}, uncertain: true, refused: true},
+		{name: "429", reply: routerReply{status: 429}, refused: true},
+		{name: "redirect", reply: routerReply{status: 307}, uncertain: true},
+		{name: "dropped connection", reply: routerReply{}, uncertain: true},
+		{name: "503", reply: routerReply{status: 503}, uncertain: true},
+		{name: "503 with a wrong marker", reply: routerReply{status: 503, marker: "true"}, uncertain: true},
+		{name: "503 from the runner", reply: routerReply{status: 503, marker: "1"}},
+		{name: "408 from the runner", reply: routerReply{status: 408, marker: "1"}, refused: true},
+	} {
+		for _, method := range []string{"POST", "GET"} {
+			t.Run(method+" "+tc.name, func(t *testing.T) {
+				d := admitUpTo(100)
+				router, err := resume(t, map[string][]routerReply{method: {tc.reply}}, d)
+				if got := d.UncertainCall() != ""; got != tc.uncertain {
+					t.Errorf("uncertain = %v (%q), want %v", got, d.UncertainCall(), tc.uncertain)
+				}
+				// Only a push gives up on a refusal. A later success does not
+				// settle an unknown attempt.
+				if wantErr := tc.refused && method == "POST"; (err != nil) != wantErr {
+					t.Errorf("Resume = %v, want error %v", err, wantErr)
+				}
+				if slices.Contains(router.sent, "GET /elsewhere") || slices.Contains(router.sent, "POST /elsewhere") {
+					t.Errorf("the client followed a redirect: %v", router.sent)
+				}
+			})
+		}
+	}
+
+	t.Run("untracked", func(t *testing.T) {
+		router, err := resume(t, nil, nil)
+		if err != nil || !slices.Equal(router.sent, []string{push, ready}) {
+			t.Errorf("Resume = %v, sent %v", err, router.sent)
+		}
+	})
+}

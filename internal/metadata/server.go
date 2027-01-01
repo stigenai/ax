@@ -157,6 +157,8 @@ func NewServer(port int, task *v1alpha1.Task, ws *v1alpha1.Workspace, opts ...Se
 			grpcSrv.ServeHTTP(w, r)
 			return
 		}
+		// The caller trusts a reply with this header to end its request.
+		w.Header().Set("X-AX-Runner", "1")
 		probeMux.ServeHTTP(w, r)
 	})
 
