@@ -106,6 +106,9 @@ func TestTaskOperationWrites(t *testing.T) {
 						name := prepare(t, srv, method, tc.name+"-"+cause.name)
 						tc.fail(st, cause.err)
 						err := taskCalls[method](ctx, srv, name)
+						if tc.name == "dispatch" && strings.Contains(status.Convert(err).Message(), broken.Error()) {
+							t.Errorf("%s discloses the dispatch fault: %v", method, err)
+						}
 						if status.Code(err) != cause.want {
 							t.Errorf("%s = %v, want %v", method, err, cause.want)
 						}
