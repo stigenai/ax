@@ -794,6 +794,18 @@ The runner adds the header `X-AX-Runner: 1` to its replies. A reply from an olde
 
 **Removal condition:** Remove the carry when upstream has an equivalent check.
 
+## Store and lock fault text in ax-server
+
+**Bead:** `ax-x8ebcv` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Files:** `internal/store/opaque.go`, `internal/store/opaque_test.go`, and the RPC and workspace controller files and tests in `internal/server` and `internal/controller`.
+
+**Tests:** `TestOpaque`, `TestSnapshotFaultText`, `TestWorkspacePrewarm_StoreFaultStatus`, `TestTaskOperationWrites`, `TestTaskDispatchDeadline`, `TestStoreFaultSweep`, `TestSubstrateFaultText`, and `TestLockDeadlineText`.
+
+**Reason:** A store fault can reveal database details. The server logs the cause and returns safe text with the existing gRPC code.
+
+**Removal condition:** Remove the carry when upstream masks the same faults.
+
 ## Fail closed on the setup gateway
 
 **Bead:** `ax-tycbll` · **Branch:** `stigenai/deploy` · **Upstream status:** `candidate`

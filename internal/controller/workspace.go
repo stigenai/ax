@@ -360,7 +360,7 @@ func (m *WorkspaceManager) ensureSnapshotTag(ctx context.Context, ws *v1alpha1.W
 		var wsUnlock func()
 		ctx, wsUnlock, err = m.locker.RLock(ctx, "workspace", atespace, wsName)
 		if err != nil {
-			return "", fmt.Errorf("acquiring shared lock on workspace %s/%s: %w", atespace, wsName, err)
+			return "", fmt.Errorf("acquiring shared lock on workspace %s/%s: %w", atespace, wsName, store.Opaque(err, "lock workspace for snapshot"))
 		}
 		defer wsUnlock()
 
@@ -371,7 +371,7 @@ func (m *WorkspaceManager) ensureSnapshotTag(ctx context.Context, ws *v1alpha1.W
 
 	ctx, unlock, err := m.locker.Lock(ctx, "workspace-tag", atespace, tagName)
 	if err != nil {
-		return "", fmt.Errorf("locking workspace tag %s/%s: %w", atespace, tagName, err)
+		return "", fmt.Errorf("locking workspace tag %s/%s: %w", atespace, tagName, store.Opaque(err, "lock workspace tag"))
 	}
 	defer unlock()
 
@@ -439,7 +439,7 @@ func (m *WorkspaceManager) verifyLiveWorkspace(ctx context.Context, atespace, ws
 		return status.Errorf(codes.FailedPrecondition, "workspace %q not found in atespace %q", wsName, atespace)
 	}
 	if err != nil {
-		return fmt.Errorf("getting workspace %s/%s: %w", atespace, wsName, err)
+		return fmt.Errorf("getting workspace %s/%s: %w", atespace, wsName, store.Opaque(err, "verify workspace"))
 	}
 	if live.GetMetadata().GetUid() != expectedUID {
 		return status.Errorf(codes.FailedPrecondition, "workspace %q in atespace %q was recreated", wsName, atespace)

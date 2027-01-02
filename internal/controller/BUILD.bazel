@@ -39,6 +39,7 @@ go_test(
     ],
     embed = [":controller"],
     deps = [
+        "//internal/lock",
         "//internal/store",
         "//internal/substrate",
         "//internal/substrate/substratetest",

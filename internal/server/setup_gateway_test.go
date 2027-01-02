@@ -140,7 +140,7 @@ func TestDeleteGateway_SetupWorkspaceQueryFault(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := srv.DeleteGateway(ctx, &v1alpha1.DeleteGatewayRequest{Name: "gw"})
-	if status.Code(err) != codes.Internal || status.Convert(err).Message() != "listing workspaces: query fault" {
+	if status.Code(err) != codes.Internal || status.Convert(err).Message() != "listing workspaces: store error" {
 		t.Fatalf("DeleteGateway = %v, want Internal query fault", err)
 	}
 	if _, err := st.GetGateway(ctx, "default", "gw"); err != nil {
