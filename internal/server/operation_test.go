@@ -606,6 +606,7 @@ func TestTaskOperationAdmission(t *testing.T) {
 				} {
 					t.Run(tc.name, func(t *testing.T) {
 						name := seed(t, tc.name)
+						log := captureLog(t)
 						st.beginErr = tc.err
 						defer func() { st.beginErr = nil }()
 						events, ops, err := run(name)
@@ -614,6 +615,16 @@ func TestTaskOperationAdmission(t *testing.T) {
 						}
 						if len(ops) != 1 {
 							t.Fatalf("Begin calls = %d, want 1", len(ops))
+						}
+						// The log is the only record of the cause.
+						got := warnings(log)
+						if len(got) != 1 {
+							t.Fatalf("warnings = %q, want one", got)
+						}
+						for _, field := range []string{"level=WARN", "atespace=default", "task=" + name, "method=" + method, tc.err.Error()} {
+							if !strings.Contains(got[0], field) {
+								t.Errorf("warning %q does not have %q", got[0], field)
+							}
 						}
 						if strings.Contains(fmt.Sprint(err), ops[0].Token) {
 							t.Errorf("error discloses the token: %v", err)
