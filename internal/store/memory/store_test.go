@@ -17,6 +17,7 @@ package memory_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -174,6 +175,48 @@ func TestSaveAndUpdateTask(t *testing.T) {
 	}
 	if got.GetStatus().GetState() != v1alpha1.TaskState_TASK_STATE_SUSPENDED {
 		t.Fatalf("stored state after update = %v, want SUSPENDED", got.GetStatus().GetState())
+	}
+}
+
+func TestListWorkspaceNamesBySetupGateway(t *testing.T) {
+	s := memory.NewStore()
+	ctx := t.Context()
+	for i := range 53 {
+		atespace, gateway := "ns1", "gw"
+		if i == 51 {
+			atespace = "ns2"
+		}
+		if i == 52 {
+			gateway = "other"
+		}
+		if err := s.SaveWorkspace(ctx, &v1alpha1.Workspace{
+			Metadata: &v1alpha1.ObjectMeta{Atespace: atespace, Name: fmt.Sprintf("ws-%d", i)},
+			Spec:     &v1alpha1.WorkspaceSpec{Setup: &v1alpha1.WorkspaceSetup{Gateway: &v1alpha1.GatewayRef{Name: gateway}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(gateway string, limit int64, count int) []string {
+		t.Helper()
+		names, err := s.ListWorkspaceNamesBySetupGateway(ctx, "ns1", gateway, limit)
+		if err != nil || len(names) != count {
+			t.Fatalf("query %q, limit %d = %v, %v; want %d names", gateway, limit, names, err, count)
+		}
+		return names
+	}
+	check("gw", 0, 51)
+	check("gw", 1, 1)
+	check("", 0, 0)
+	check("absent", 0, 0)
+	if err := s.UpdateWorkspaceStatus(ctx, "ns1", "ws-0", &v1alpha1.WorkspaceStatus{Phase: v1alpha1.WorkspacePhaseFailed}); err != nil {
+		t.Fatal(err)
+	}
+	check("gw", 0, 51)
+	if err := s.DeleteWorkspace(ctx, "ns1", "ws-0"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(check("gw", 0, 50), "ws-0") {
+		t.Fatal("query returned deleted workspace")
 	}
 }
 
