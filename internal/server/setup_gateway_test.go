@@ -43,6 +43,44 @@ func (f *failingGatewayStore) GetGateway(ctx context.Context, atespace, name str
 	return f.Store.GetGateway(ctx, atespace, name)
 }
 
+func TestDeleteGateway_SetupWorkspace(t *testing.T) {
+	ctx := t.Context()
+	st := memory.NewStore()
+	srv := server.NewServer(st, newTestTaskManager(substratetest.NewServer(t)))
+	if _, err := srv.CreateGateway(ctx, &v1alpha1.CreateGatewayRequest{Gateway: &v1alpha1.Gateway{
+		Metadata: &v1alpha1.ObjectMeta{Name: "gw"},
+		Spec:     &v1alpha1.GatewaySpec{},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.CreateWorkspace(ctx, &v1alpha1.CreateWorkspaceRequest{Workspace: &v1alpha1.Workspace{
+		Metadata: &v1alpha1.ObjectMeta{Name: "ws"},
+		Spec: &v1alpha1.WorkspaceSpec{
+			Profile: prewarmProfile,
+			Setup: &v1alpha1.WorkspaceSetup{
+				Commands: []string{"true"},
+				Gateway:  &v1alpha1.GatewayRef{Name: "gw"},
+			},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	req := &v1alpha1.DeleteGatewayRequest{Name: "gw"}
+	if _, err := srv.DeleteGateway(ctx, req); status.Code(err) != codes.FailedPrecondition ||
+		!strings.Contains(err.Error(), `"ws"`) || !strings.Contains(err.Error(), `"gw"`) {
+		t.Fatalf("DeleteGateway = %v, want FailedPrecondition with gateway gw and workspace ws", err)
+	}
+	if _, err := st.GetGateway(ctx, "default", "gw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DeleteWorkspace(ctx, &v1alpha1.DeleteWorkspaceRequest{Name: "ws"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.DeleteGateway(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCreateTask_SetupGateway(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
