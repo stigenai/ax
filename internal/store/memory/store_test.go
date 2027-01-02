@@ -196,6 +196,21 @@ func TestListWorkspaceNamesBySetupGateway(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := s.SaveWorkspace(ctx, &v1alpha1.Workspace{
+		Metadata: &v1alpha1.ObjectMeta{Atespace: "ns1", Name: "ws-no-gateway"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWorkspace(ctx, &v1alpha1.Workspace{
+		Metadata: &v1alpha1.ObjectMeta{Atespace: "default", Name: "ws-default"},
+		Spec:     &v1alpha1.WorkspaceSpec{Setup: &v1alpha1.WorkspaceSetup{Gateway: &v1alpha1.GatewayRef{Name: "gw"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	names, err := s.ListWorkspaceNamesBySetupGateway(ctx, "", "gw", 0)
+	if err != nil || !slices.Equal(names, []string{"ws-default"}) {
+		t.Fatalf("query with empty atespace = %v, %v; want [ws-default]", names, err)
+	}
 	check := func(gateway string, limit int64, count int) []string {
 		t.Helper()
 		names, err := s.ListWorkspaceNamesBySetupGateway(ctx, "ns1", gateway, limit)
