@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/google/ax/internal/apivalidation"
+	"github.com/google/ax/internal/store"
 	"github.com/google/ax/internal/substrate"
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
@@ -230,11 +231,9 @@ func (m *TaskManager) ensureSubstrateResources(ctx context.Context, task *v1alph
 	usesDefaultWorkspacePath := wsPath == "" || wsPath == v1alpha1.DefaultWorkspacePath
 	var sourceTag string
 	if usesDefaultWorkspacePath && ws != nil && needsPrewarmSnapshot(ws.GetSpec()) && m.WorkspaceManager != nil && m.WorkspaceManager.PrewarmEnabled() {
-		var setupGW *v1alpha1.Gateway
-		if gwName := ws.GetSpec().GetSetup().GetGateway().GetName(); gwName != "" && m.GatewayStore != nil {
-			setupGW, _ = m.GatewayStore.GetGateway(ctx, atespace, gwName)
-		}
-		sourceTag, err = m.WorkspaceManager.EnsureSnapshotTag(ctx, ws, effective, setupGW)
+		sourceTag, err = m.WorkspaceManager.EnsureSnapshotTag(ctx, ws, effective, func(ctx context.Context) (*v1alpha1.Gateway, error) {
+			return m.lookupSetupGateway(ctx, atespace, ws.GetSpec().GetSetup().GetGateway().GetName())
+		})
 		if err != nil {
 			return fmt.Errorf("resolving workspace snapshot tag: %w", err)
 		}
@@ -260,6 +259,30 @@ func (m *TaskManager) ensureSubstrateResources(ctx context.Context, task *v1alph
 		setCondition(task, v1alpha1.ConditionWorkspaceReady, "True", v1alpha1.ReasonSetupComplete, msg, now)
 	}
 	return nil
+}
+
+// ErrSetupGatewayNotFound reports that a Workspace names a setup Gateway that
+// does not exist.
+var ErrSetupGatewayNotFound = errors.New("the workspace's setup gateway does not exist; create it again")
+
+// lookupSetupGateway returns the Gateway called name, or nil for an empty name.
+// The store's text does not reach the caller.
+func (m *TaskManager) lookupSetupGateway(ctx context.Context, atespace, name string) (*v1alpha1.Gateway, error) {
+	if name == "" {
+		return nil, nil
+	}
+	if m.GatewayStore == nil {
+		return nil, fmt.Errorf("getting gateway %q: no gateway store", name)
+	}
+	gw, err := m.GatewayStore.GetGateway(ctx, atespace, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("gateway %q not found in atespace %q: %w", name, atespace, ErrSetupGatewayNotFound)
+	}
+	if err != nil {
+		slog.Warn("could not read the setup gateway", "atespace", atespace, "gateway", name, "error", err)
+		return nil, fmt.Errorf("getting gateway %q: store error", name)
+	}
+	return gw, nil
 }
 
 // bindGateway ensures the task's actor has an EgressPolicy with the rules of
