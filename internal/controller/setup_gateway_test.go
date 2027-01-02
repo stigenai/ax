@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 package controller_test
 
 import (
@@ -119,8 +120,8 @@ func TestTaskManager_SetupGateway(t *testing.T) {
 	t.Run("cold build with a missing Gateway", func(t *testing.T) {
 		f := newSetupGatewayFixture(t, &fakeGatewayStore{err: fmt.Errorf("lookup: %w", store.ErrNotFound)}, "gw")
 		err := f.create("t1")
-		if err == nil {
-			t.Fatal("Create succeeded, want an error")
+		if !errors.Is(err, controller.ErrSetupGatewayNotFound) {
+			t.Fatalf("Create = %v, want ErrSetupGatewayNotFound", err)
 		}
 		if !strings.Contains(err.Error(), `gateway "gw" not found in atespace "default"`) || strings.Contains(err.Error(), "lookup:") {
 			t.Errorf("Create = %q", err)

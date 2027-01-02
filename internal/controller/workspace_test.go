@@ -223,6 +223,7 @@ func TestWorkspaceManager_PrepareCoalesceAndDelete(t *testing.T) {
 			}},
 		},
 	}
+	lookupGW := func(context.Context) (*v1alpha1.Gateway, error) { return gw, nil }
 	st, err = mgr.Prepare(ctx, ws, gw)
 	if err != nil || st.GetPhase() != v1alpha1.WorkspacePhaseReady {
 		t.Fatalf("Prepare(payments) = (%+v, %v), want Ready", st, err)
@@ -248,7 +249,7 @@ func TestWorkspaceManager_PrepareCoalesceAndDelete(t *testing.T) {
 	}
 
 	// Warm hit on default profile does not run another setup actor.
-	defaultTag, err := mgr.EnsureSnapshotTag(ctx, ws, ws.GetSpec().GetProfile(), gw)
+	defaultTag, err := mgr.EnsureSnapshotTag(ctx, ws, ws.GetSpec().GetProfile(), lookupGW)
 	if err != nil || defaultTag == "" {
 		t.Fatalf("EnsureSnapshotTag(warm hit) = (%q, %v)", defaultTag, err)
 	}
@@ -263,7 +264,7 @@ func TestWorkspaceManager_PrepareCoalesceAndDelete(t *testing.T) {
 		Metadata: &ateapipb.ResourceMetadata{Atespace: "default", Name: defaultTag},
 		Status:   &ateapipb.TagStatus{},
 	})
-	if _, err := mgr.EnsureSnapshotTag(ctx, ws, ws.GetSpec().GetProfile(), gw); err != nil {
+	if _, err := mgr.EnsureSnapshotTag(ctx, ws, ws.GetSpec().GetProfile(), lookupGW); err != nil {
 		t.Fatalf("EnsureSnapshotTag(rebuild unset snapshot tag): %v", err)
 	}
 	if coord.calls.Load() != 2 {
@@ -278,7 +279,7 @@ func TestWorkspaceManager_PrepareCoalesceAndDelete(t *testing.T) {
 			},
 		},
 	})
-	if _, err := mgr.EnsureSnapshotTag(ctx, ws, ws.GetSpec().GetProfile(), gw); err != nil {
+	if _, err := mgr.EnsureSnapshotTag(ctx, ws, ws.GetSpec().GetProfile(), lookupGW); err != nil {
 		t.Fatalf("EnsureSnapshotTag(rebuild pending tag): %v", err)
 	}
 	if coord.calls.Load() != 3 {
@@ -293,7 +294,7 @@ func TestWorkspaceManager_PrepareCoalesceAndDelete(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, callErr := mgr.EnsureSnapshotTag(ctx, ws, overrideProf, gw)
+			_, callErr := mgr.EnsureSnapshotTag(ctx, ws, overrideProf, lookupGW)
 			errs <- callErr
 		}()
 	}
