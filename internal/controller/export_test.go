@@ -16,6 +16,11 @@ package controller
 
 import "net/http"
 
+var (
+	ErrNoRouter        = errNoRouter
+	WaitWorkspaceReady = waitWorkspaceReady
+)
+
 // ProbeTransports returns the transports of m's runner requests.
 func ProbeTransports(m *TaskManager) []*http.Transport {
 	p := m.httpClient.Transport.(probeTransport)

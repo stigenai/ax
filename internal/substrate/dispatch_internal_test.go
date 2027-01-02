@@ -27,7 +27,7 @@ import (
 func TestDispatchInterceptorReadPrefixes(t *testing.T) {
 	for name, read := range map[string]bool{
 		"GetX": true, "ListX": true,
-		"GenerateThing": false, "LockActor": false, "getActor": false, "listActors": false,
+		"GenerateThing": false, "LisX": false, "LockActor": false, "getActor": false, "listActors": false,
 		"BatchGetThing": false, "ForgetList": false,
 	} {
 		refused := errors.New("refused")
