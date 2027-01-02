@@ -805,3 +805,19 @@ The runner adds the header `X-AX-Runner: 1` to its replies. A reply from an olde
 **Reason:** A store fault can reveal database details. The server logs the cause and returns safe text with the existing gRPC code.
 
 **Removal condition:** Remove the carry when upstream masks the same faults.
+
+## Fail closed on the setup gateway
+
+**Bead:** `ax-tycbll` · **Branch:** `stigenai/deploy` · **Upstream status:** `candidate`
+
+**Upstream files edited:** `internal/controller/task.go`, `internal/controller/workspace.go`, `internal/controller/workspace_test.go`, `internal/server/server.go`, and the `BUILD.bazel` files of these two packages. File of an earlier carry: `internal/server/substrate_error_test.go`.
+
+**New files:** `internal/controller/setup_gateway_test.go` and `internal/server/setup_gateway_test.go`.
+
+**Tests:** `TestTaskManager_SetupGateway`, `TestCreateTask_SetupGateway` and `TestSubstrateError_FailedPrecondition`.
+
+**Notes:** A cold snapshot build reads `spec.setup.gateway` before it creates a setup actor. If the read fails, the build creates no setup actor. A missing Gateway gives `FailedPrecondition`. A task whose snapshot tag is ready does not read the Gateway.
+
+**Reason:** A setup run must not run without the egress rules that the Workspace names.
+
+**Removal condition:** Remove the carry when upstream fails on this read error.

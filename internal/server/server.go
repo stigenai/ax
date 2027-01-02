@@ -568,7 +568,7 @@ func (s *Server) clearStoredTaskState(ctx context.Context, task *v1alpha1.Task) 
 func substrateError(err error, msg string) error {
 	code := codes.Internal
 	switch {
-	case errors.Is(err, controller.ErrActorNotFound), errors.Is(err, store.ErrTaskConflict):
+	case errors.Is(err, controller.ErrActorNotFound), errors.Is(err, controller.ErrSetupGatewayNotFound), errors.Is(err, store.ErrTaskConflict):
 		code = codes.FailedPrecondition
 	case substrate.IsTransientError(err):
 		code = codes.Unavailable

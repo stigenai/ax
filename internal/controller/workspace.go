@@ -239,6 +239,10 @@ type stageError struct {
 func (e *stageError) Error() string { return e.underlyingErr.Error() }
 func (e *stageError) Unwrap() error { return e.underlyingErr }
 
+// SetupGatewayLookup reads the Gateway that spec.setup.gateway names. A cold
+// snapshot build calls it before it creates a setup actor.
+type SetupGatewayLookup func(ctx context.Context) (*v1alpha1.Gateway, error)
+
 // Prepare is the CreateWorkspace entry point: it builds the default snapshot
 // Tag for ws (when ws has setup steps or an explicit profile) and translates
 // the outcome into the WorkspaceStatus persisted in the store:
@@ -260,7 +264,9 @@ func (m *WorkspaceManager) Prepare(ctx context.Context, ws *v1alpha1.Workspace, 
 
 	// Prepare is invoked by CreateWorkspace while already holding the exclusive
 	// "workspace" lock, so pass holdWorkspaceRLock=false to avoid self-deadlock.
-	tagName, err := m.ensureSnapshotTag(ctx, ws, ws.GetSpec().GetProfile(), setupGateway, false)
+	tagName, err := m.ensureSnapshotTag(ctx, ws, ws.GetSpec().GetProfile(), func(context.Context) (*v1alpha1.Gateway, error) {
+		return setupGateway, nil
+	}, false)
 	if err != nil {
 		msg := statusErrorMessage(err)
 		if substrate.IsTransientError(err) || errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {
@@ -305,11 +311,13 @@ func (m *WorkspaceManager) Prepare(ctx context.Context, ws *v1alpha1.Workspace, 
 //
 // Callers that already hold the exclusive "workspace" lock (CreateWorkspace)
 // must call Prepare rather than EnsureSnapshotTag.
-func (m *WorkspaceManager) EnsureSnapshotTag(ctx context.Context, ws *v1alpha1.Workspace, prof *v1alpha1.Profile, setupGateway *v1alpha1.Gateway) (string, error) {
-	return m.ensureSnapshotTag(ctx, ws, prof, setupGateway, true)
+//
+// A warm hit does not call lookup. A nil lookup means no setup Gateway.
+func (m *WorkspaceManager) EnsureSnapshotTag(ctx context.Context, ws *v1alpha1.Workspace, prof *v1alpha1.Profile, lookup SetupGatewayLookup) (string, error) {
+	return m.ensureSnapshotTag(ctx, ws, prof, lookup, true)
 }
 
-func (m *WorkspaceManager) ensureSnapshotTag(ctx context.Context, ws *v1alpha1.Workspace, prof *v1alpha1.Profile, setupGateway *v1alpha1.Gateway, holdWorkspaceRLock bool) (string, error) {
+func (m *WorkspaceManager) ensureSnapshotTag(ctx context.Context, ws *v1alpha1.Workspace, prof *v1alpha1.Profile, lookup SetupGatewayLookup, holdWorkspaceRLock bool) (string, error) {
 	if !m.PrewarmEnabled() {
 		return "", errors.New("workspace snapshot pre-warming is not configured")
 	}
@@ -380,6 +388,15 @@ func (m *WorkspaceManager) ensureSnapshotTag(ctx context.Context, ws *v1alpha1.W
 		}
 		if err := m.client.DeleteTag(ctx, atespace, tagName); err != nil {
 			return "", &stageError{reason: v1alpha1.WorkspaceReasonSnapshotTagFailed, underlyingErr: err}
+		}
+	}
+
+	// The setup actor must not run without the rules of its Gateway, so a
+	// failed read stops the build here.
+	var setupGateway *v1alpha1.Gateway
+	if lookup != nil {
+		if setupGateway, err = lookup(ctx); err != nil {
+			return "", err
 		}
 	}
 

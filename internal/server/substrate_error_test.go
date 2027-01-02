@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/google/ax/internal/controller"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -28,6 +29,18 @@ func TestSubstrateError_ResourceExhausted(t *testing.T) {
 		t.Errorf("code = %v, want ResourceExhausted", got)
 	}
 	if got := status.Code(substrateError(fmt.Errorf("boom"), "resume")); got != codes.Internal {
+		t.Errorf("code = %v, want Internal", got)
+	}
+}
+
+func TestSubstrateError_FailedPrecondition(t *testing.T) {
+	missing := fmt.Errorf("resolving tag: %w", controller.ErrSetupGatewayNotFound)
+	if got := status.Code(substrateError(missing, "create")); got != codes.FailedPrecondition {
+		t.Errorf("code = %v, want FailedPrecondition", got)
+	}
+	// A FailedPrecondition from Substrate is not the caller's to fix.
+	fromSubstrate := fmt.Errorf("ensuring actor: %w", status.Error(codes.FailedPrecondition, "no"))
+	if got := status.Code(substrateError(fromSubstrate, "create")); got != codes.Internal {
 		t.Errorf("code = %v, want Internal", got)
 	}
 }
