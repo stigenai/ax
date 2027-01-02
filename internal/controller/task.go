@@ -554,6 +554,10 @@ func (m *TaskManager) deleteTaskTemplates(ctx context.Context, atespace, taskNam
 	Retry:
 		for attempt := 0; attempt < 5; attempt++ {
 			delErr = m.client.DeleteActorTemplate(ctx, atespace, name)
+			// A refusal must not become the context's error or a warning.
+			if errors.Is(delErr, substrate.ErrDispatchRefused) {
+				return delErr
+			}
 			if delErr == nil || status.Code(delErr) == codes.NotFound {
 				delErr = nil
 				break

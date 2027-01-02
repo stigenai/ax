@@ -146,6 +146,7 @@ type spyStore struct {
 	dispatchErr error
 	dispatches  int
 	onRefuse    func() // runs before dispatchErr returns
+	refused     int    // dispatches that got dispatchErr
 	finishErr   error
 	finishLimit time.Duration // time that Finish got, if its context was live
 	untokened   []string      // writes and dispatches without the admitted token
@@ -185,6 +186,9 @@ func (s *spyStore) DispatchTaskOperation(ctx context.Context, op store.TaskOpera
 	if fail != nil && s.dispatches > 0 {
 		s.dispatches--
 		fail = nil
+	}
+	if fail != nil {
+		s.refused++
 	}
 	s.mu.Unlock()
 	if fail != nil {

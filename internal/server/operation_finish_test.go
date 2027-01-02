@@ -148,6 +148,52 @@ func TestTaskOperationWrites(t *testing.T) {
 			}
 			storedTask(t, st, name)
 		})
+		// The request can end at the same time as the refusal. That must not
+		// hide the conflict.
+		for _, tc := range []struct {
+			method  string
+			allowed int // dispatches before the refused one
+		}{
+			{"ResumeTask", 2}, // the resume RPC and the push, then the readiness GET
+			{"DeleteTask", 1}, // the actor delete, then the first template
+		} {
+			t.Run(tc.method+" refusal as the request ends", func(t *testing.T) {
+				r := newRig(t)
+				srv, st := r.server(open)
+				name := prepare(t, srv, tc.method, "ended")
+				if tc.method == "DeleteTask" {
+					task := storedTask(t, st, name)
+					task.Status.AteTemplate = nil
+					must(t, st.backend.SaveTask(ctx, task))
+					r.on("ListActorTemplates", func(string, func() (any, error)) (any, error) {
+						return templates(name+"-tmpl-00000000", name+"-tmpl-11111111")(nil, nil, nil)
+					})
+				}
+				reqCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				after := 0
+				st.dispatchErr, st.dispatches = conflict, tc.allowed
+				st.onRefuse = func() {
+					after = r.rec.len()
+					cancel()
+				}
+				if err := taskCalls[tc.method](reqCtx, srv, name); status.Code(err) != codes.FailedPrecondition {
+					t.Errorf("%s = %v, want FailedPrecondition", tc.method, err)
+				}
+				if st.refused != 1 {
+					t.Errorf("refused dispatches = %d, want 1", st.refused)
+				}
+				events := r.rec.since(after)
+				if n := requests(events) + count(events, "write"); n != 0 {
+					t.Errorf("sends and writes after the refusal = %d, want 0: %v", n, events)
+				}
+				task := storedTask(t, st, name)
+				if tc.method == "DeleteTask" && task.Metadata.DeleteTime == nil {
+					t.Error("deleteTime is gone")
+				}
+			})
+		}
+
 		t.Run("record removal", func(t *testing.T) {
 			r := newRig(t)
 			srv, st := r.server(open)

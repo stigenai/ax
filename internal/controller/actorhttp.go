@@ -124,7 +124,8 @@ func waitWorkspaceReady(ctx context.Context, client *http.Client, routerURL, ate
 	for {
 		code, reply, err := actorRequest(ctx, client, routerURL, atespace, actor, http.MethodGet, workspaceCheckPath, nil)
 		// A dispatch that fails because ctx is done is the end of the wait.
-		if errors.Is(err, errNoRouter) || errors.Is(err, substrate.ErrDispatchRefused) && ctx.Err() == nil {
+		// Another refusal stays a refusal, even if ctx ends at the same time.
+		if errors.Is(err, errNoRouter) || errors.Is(err, substrate.ErrDispatchRefused) && !errors.Is(err, ctx.Err()) {
 			return err
 		}
 		if err == nil {
