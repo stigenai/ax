@@ -107,7 +107,7 @@ To work on content from several sources, put it all in one `Workspace`, for exam
 
 A task binds at most one `Gateway` through `spec.gateway`, for example `gateway: {name: review-bot-gw}`, and can reach only the external hosts that gateway's rules allow. A task with no `gateway` has no external network access. Workspace setup runs in the task's sandbox, so the same rules apply to it: allow the hosts that the workspace's `spec.setup` reaches, such as its Git repositories.
 
-A task gets a copy of the gateway's rules when it is created. Editing the `Gateway` afterwards does not change tasks that already exist; create a new task to pick up the new rules. The bound `Gateway` must already exist in the task's atespace, so list it before the `Task` that binds it, and it cannot be deleted while a task binds it.
+A new task gets a copy of the Gateway's rules. Create a new task to use updated rules. List the `Gateway` before the `Task` that binds it. Both must be in the same atespace. AX refuses to delete a Gateway while a task binds it or a Workspace names it for setup.
 
 If Agent Substrate refuses one of the rules, `ax apply` fails and the task is not created.
 
@@ -205,7 +205,7 @@ spec:
   - `files`: inline files written under the workspace directory (relative paths that traverse outside the workspace root are rejected).
   - `skills`: skill registries (`provider`, `project`, `query`) and optional destination `path` (defaults to `<workspace>/.ax/skills`).
   - `commands`: deterministic shell commands executed sequentially (`sh -c`) inside the workspace, whose path is in `AX_WORKSPACE`, after git/files/skills complete (5m timeout per command). A non-zero exit or timeout aborts workspace setup without recording the initialization marker.
-  - `gateway`: optional `Gateway` binding for setup-time network egress (applies to the setup actor only; tasks do not inherit it).
+  - `gateway`: optional `Gateway` for network egress from the setup actor only. The Gateway must exist in the Workspace's atespace. Delete each Workspace that names the Gateway for setup before you delete the Gateway.
 - **`spec.mcp`** declares static `servers` (remote `endpoint` or local `command`/`args`) and `registries` (`provider`, `project`, `query`) read by agents through the in-sandbox metadata server.
 
 ### Workspace pre-warming

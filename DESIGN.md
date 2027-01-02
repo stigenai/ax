@@ -66,7 +66,7 @@ The control plane exposes the `ax.v1alpha1.AX` gRPC service. Health checks are p
 | `ListGateways` | List gateways in an atespace. |
 | `CreateGateway` | Create a gateway (fails if it already exists). |
 | `UpdateGateway` | Update a gateway (fails if it does not exist). |
-| `DeleteGateway` | Delete a gateway (refused while a task binds it). |
+| `DeleteGateway` | Delete a Gateway. AX refuses deletion while a task binds it or a Workspace names it for setup. |
 
 **Models**
 
