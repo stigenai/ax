@@ -312,6 +312,48 @@ func TestWorkspacePrewarm_FailureBlocksCreateTask(t *testing.T) {
 	}
 }
 
+type tagFaultLocker struct{ lock.Locker }
+
+func (l tagFaultLocker) Lock(ctx context.Context, kind, space, name string) (context.Context, func(), error) {
+	if kind == "workspace-tag" {
+		return nil, nil, errors.New("zqtagfault")
+	}
+	return l.Locker.Lock(ctx, kind, space, name)
+}
+
+func TestWorkspacePrewarm_StoreFaultStatus(t *testing.T) {
+	sub := substratetest.NewServer(t)
+	st := memory.NewStore()
+	locker := tagFaultLocker{lock.NewMemoryLocker()}
+	mgr := controller.NewWorkspaceManager(sub.Client(), controller.WorkspaceManagerOptions{
+		Locker: locker, Store: st, SetupRunner: &testSetupRunner{},
+	})
+	srv := server.NewServer(st, newTestTaskManager(sub), server.Options{Locker: locker, WorkspaceManager: mgr})
+	log := captureLog(t)
+	_, err := srv.CreateWorkspace(t.Context(), &v1alpha1.CreateWorkspaceRequest{
+		Workspace: &v1alpha1.Workspace{
+			Metadata: &v1alpha1.ObjectMeta{Name: "tag-fault"},
+			Spec: &v1alpha1.WorkspaceSpec{
+				Profile: prewarmProfile,
+				Setup:   &v1alpha1.WorkspaceSetup{Commands: []string{"true"}},
+			},
+		},
+	})
+	if status.Code(err) != codes.FailedPrecondition || strings.Contains(status.Convert(err).Message(), "zqtagfault") {
+		t.Fatalf("CreateWorkspace = %v, want a masked FailedPrecondition", err)
+	}
+	ws, err := srv.GetWorkspace(t.Context(), &v1alpha1.GetWorkspaceRequest{Name: "tag-fault"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := ws.GetStatus(); !strings.Contains(result.GetLastSetupError(), "store error") || strings.Contains(result.String(), "zqtagfault") {
+		t.Errorf("stored workspace status = %v, want a masked fault", result)
+	}
+	if !strings.Contains(log.String(), "zqtagfault") {
+		t.Error("log has no workspace tag fault")
+	}
+}
+
 func TestWorkspacePrewarm_TransientRetryHeals(t *testing.T) {
 	coord := &testSetupRunner{}
 	srv, sub := newPrewarmWorkspaceTestServer(t, coord)

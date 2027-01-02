@@ -105,9 +105,15 @@ func TestTaskOperationWrites(t *testing.T) {
 						srv, st := r.server(open)
 						name := prepare(t, srv, method, tc.name+"-"+cause.name)
 						tc.fail(st, cause.err)
+						log := captureLog(t)
 						err := taskCalls[method](ctx, srv, name)
-						if tc.name == "dispatch" && strings.Contains(status.Convert(err).Message(), broken.Error()) {
-							t.Errorf("%s discloses the dispatch fault: %v", method, err)
+						if tc.name == "dispatch" && cause.name == "database" {
+							if strings.Contains(status.Convert(err).Message(), broken.Error()) {
+								t.Errorf("%s discloses the dispatch fault: %v", method, err)
+							}
+							if !strings.Contains(log.String(), broken.Error()) {
+								t.Errorf("%s log has no dispatch fault", method)
+							}
 						}
 						if status.Code(err) != cause.want {
 							t.Errorf("%s = %v, want %v", method, err, cause.want)

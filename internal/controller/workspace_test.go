@@ -15,8 +15,10 @@
 package controller_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/google/ax/internal/controller"
+	"github.com/google/ax/internal/lock"
 	"github.com/google/ax/internal/substrate/substratetest"
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
@@ -31,6 +34,64 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 )
+
+type snapshotFault struct {
+	lock.Locker
+	source string
+}
+
+const snapshotFaultText = "zqsnapshotfault"
+
+func (f snapshotFault) RLock(ctx context.Context, kind, space, name string) (context.Context, func(), error) {
+	if f.source == "workspace" && kind == "workspace" {
+		return nil, nil, errors.New(snapshotFaultText)
+	}
+	return f.Locker.RLock(ctx, kind, space, name)
+}
+
+func (f snapshotFault) Lock(ctx context.Context, kind, space, name string) (context.Context, func(), error) {
+	if f.source == "workspace-tag" && kind == "workspace-tag" {
+		return nil, nil, errors.New(snapshotFaultText)
+	}
+	return f.Locker.Lock(ctx, kind, space, name)
+}
+
+func (f snapshotFault) GetWorkspace(context.Context, string, string) (*v1alpha1.Workspace, error) {
+	if f.source == "store" {
+		return nil, errors.New(snapshotFaultText)
+	}
+	return &v1alpha1.Workspace{
+		Metadata: &v1alpha1.ObjectMeta{Uid: "uid"},
+		Status:   &v1alpha1.WorkspaceStatus{Phase: v1alpha1.WorkspacePhaseReady},
+	}, nil
+}
+
+func TestSnapshotFaultText(t *testing.T) {
+	for _, source := range []string{"workspace", "workspace-tag", "store"} {
+		t.Run(source, func(t *testing.T) {
+			var log bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			t.Cleanup(func() { slog.SetDefault(old) })
+			fault := snapshotFault{Locker: lock.NewMemoryLocker(), source: source}
+			sub := substratetest.NewServer(t)
+			mgr := controller.NewWorkspaceManager(sub.Client(), controller.WorkspaceManagerOptions{
+				Locker: fault, Store: fault, SetupRunner: &fakeSetupRunner{},
+			})
+			ws := &v1alpha1.Workspace{
+				Metadata: &v1alpha1.ObjectMeta{Name: "workspace", Atespace: "default", Uid: "uid"},
+				Spec:     &v1alpha1.WorkspaceSpec{Profile: testProfile(), Setup: &v1alpha1.WorkspaceSetup{Commands: []string{"true"}}},
+			}
+			_, err := mgr.EnsureSnapshotTag(t.Context(), ws, ws.GetSpec().GetProfile(), nil)
+			if err == nil || !strings.Contains(err.Error(), "store error") {
+				t.Errorf("snapshot error = %v, want a masked store fault", err)
+			}
+			if !strings.Contains(log.String(), snapshotFaultText) {
+				t.Error("log has no snapshot fault")
+			}
+		})
+	}
+}
 
 type fakeSetupRunner struct {
 	calls atomic.Int32

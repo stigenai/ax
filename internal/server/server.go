@@ -615,7 +615,7 @@ func (s *Server) admitTask(ctx context.Context, method string, op store.TaskOper
 		return nil, nil, storeError(err, "admitting task operation")
 	}
 	d := substrate.NewDispatcher(func(ctx context.Context) error {
-		return s.store.DispatchTaskOperation(ctx, op)
+		return store.Opaque(s.store.DispatchTaskOperation(ctx, op), "dispatch")
 	})
 	finish = func() {
 		log := slog.With("atespace", op.Atespace, "task", op.TaskName, "token", op.Token, "method", method)

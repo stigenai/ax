@@ -1,12 +1,23 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "store",
     srcs = [
+        "opaque.go",
         "snapshot.go",
         "store.go",
     ],
     importpath = "github.com/google/ax/internal/store",
     visibility = ["//:__subpackages__"],
     deps = ["//pkg/apis/v1alpha1"],
+)
+
+go_test(
+    name = "store_test",
+    srcs = ["opaque_test.go"],
+    embed = [":store"],
+    deps = [
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+    ],
 )
