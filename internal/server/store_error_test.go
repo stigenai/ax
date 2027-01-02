@@ -156,6 +156,13 @@ func (s sweepStore) ListTaskNamesByGateway(ctx context.Context, atespace, gatewa
 	return s.Store.ListTaskNamesByGateway(ctx, atespace, gateway, limit)
 }
 
+func (s sweepStore) ListWorkspaceNamesBySetupGateway(ctx context.Context, atespace, gateway string, limit int64) ([]string, error) {
+	if err := s.fault.hit("ListWorkspaceNamesBySetupGateway"); err != nil {
+		return nil, err
+	}
+	return s.Store.ListWorkspaceNamesBySetupGateway(ctx, atespace, gateway, limit)
+}
+
 func (s sweepStore) UpdateTaskStatus(ctx context.Context, atespace, name string, status *v1alpha1.TaskStatus) error {
 	if err := s.fault.hit("UpdateTaskStatus"); err != nil {
 		return err

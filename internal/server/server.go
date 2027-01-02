@@ -752,7 +752,7 @@ func (s *Server) findTaskByGateway(ctx context.Context, atespace, gateway string
 func (s *Server) findWorkspaceBySetupGateway(ctx context.Context, atespace, gateway string) (string, error) {
 	names, err := s.store.ListWorkspaceNamesBySetupGateway(ctx, atespace, gateway, 1)
 	if err != nil {
-		return "", status.Errorf(codes.Internal, "listing workspaces: %v", err)
+		return "", storeStatusError(codes.Internal, err, "listing workspaces")
 	}
 	if len(names) == 0 {
 		return "", nil
