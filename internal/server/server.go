@@ -736,6 +736,17 @@ func (s *Server) findTaskByGateway(ctx context.Context, atespace, gateway string
 	return names[0], nil
 }
 
+func (s *Server) findWorkspaceBySetupGateway(ctx context.Context, atespace, gateway string) (string, error) {
+	names, err := s.store.ListWorkspaceNamesBySetupGateway(ctx, atespace, gateway, 1)
+	if err != nil {
+		return "", status.Errorf(codes.Internal, "listing workspaces: %v", err)
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	return names[0], nil
+}
+
 // saveTask stores task without its Substrate-owned status. task is not modified.
 func (s *Server) saveTask(ctx context.Context, task *v1alpha1.Task) error {
 	stored := proto.Clone(task).(*v1alpha1.Task)
