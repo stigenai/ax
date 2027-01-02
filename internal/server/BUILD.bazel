@@ -46,6 +46,7 @@ go_test(
         "operation_test.go",
         "orphans_test.go",
         "server_test.go",
+        "setup_gateway_test.go",
         "status_test.go",
         "substrate_error_test.go",
         "telemetry_test.go",
