@@ -140,6 +140,13 @@ func (s *Server) DeleteGateway(ctx context.Context, req *v1alpha1.DeleteGatewayR
 	if task != "" {
 		return nil, status.Errorf(codes.FailedPrecondition, "gateway %q in atespace %q is still bound by task %q", gwName, atespace, task)
 	}
+	workspace, err := s.findWorkspaceBySetupGateway(ctx, atespace, gwName)
+	if err != nil {
+		return nil, err
+	}
+	if workspace != "" {
+		return nil, status.Errorf(codes.FailedPrecondition, "gateway %q in atespace %q is still used for setup by workspace %q", gwName, atespace, workspace)
+	}
 	if err := s.store.DeleteGateway(ctx, atespace, gwName); err != nil {
 		return nil, status.Errorf(codes.Internal, "deleting gateway: %v", err)
 	}

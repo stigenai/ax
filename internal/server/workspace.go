@@ -131,6 +131,14 @@ func (s *Server) saveOrLoadWorkspace(ctx context.Context, ws *v1alpha1.Workspace
 		}
 	}
 
+	if name := ws.GetSpec().GetSetup().GetGateway().GetName(); name != "" {
+		lockedCtx, unlock, err := s.locker.RLock(ctx, "gateway", atespace, name)
+		if err != nil {
+			return nil, nil, status.Errorf(codes.Aborted, "locking gateway %s/%s: %v", atespace, name, err)
+		}
+		defer unlock()
+		ctx = lockedCtx
+	}
 	setupGateway, err := s.lookupSetupGateway(ctx, atespace, ws.GetSpec())
 	if err != nil {
 		return nil, nil, err

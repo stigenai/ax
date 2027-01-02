@@ -1699,9 +1699,8 @@ func (l *hookLocker) RLock(ctx context.Context, kind, atespace, name string) (co
 	return l.Locker.RLock(ctx, kind, atespace, name)
 }
 
-// DeleteWorkspace and DeleteGateway refuse only an object that a stored task
-// binds, and CreateTask stores its task last. Whichever runs first, no task
-// is left that binds a deleted object.
+// DeleteWorkspace and DeleteGateway refuse to delete an object that a stored
+// task binds. CreateTask must save the task before it releases the object locks.
 func TestCreateTask_CoordinatesWithDeleteWorkspaceAndGateway(t *testing.T) {
 	// A lock that is never released fails the test instead of hanging it.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

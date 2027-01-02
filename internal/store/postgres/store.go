@@ -259,23 +259,26 @@ func (s *Store) ListTasks(ctx context.Context, atespace string, limit, offset in
 // ListTaskNamesByWorkspace returns the names of tasks in atespace binding
 // workspace, newest first. A limit <= 0 returns all matching task names.
 func (s *Store) ListTaskNamesByWorkspace(ctx context.Context, atespace, workspace string, limit int64) ([]string, error) {
-	return s.listTaskNamesByField(ctx, `(data #>> '{spec,workspace,name}')`, atespace, workspace, limit)
+	return s.listNamesByField(ctx, tasksTable, `(data #>> '{spec,workspace,name}')`, atespace, workspace, limit)
 }
 
 // ListTaskNamesByGateway returns the names of tasks in atespace binding
 // gateway, newest first. A limit <= 0 returns all matching task names.
 func (s *Store) ListTaskNamesByGateway(ctx context.Context, atespace, gateway string, limit int64) ([]string, error) {
-	return s.listTaskNamesByField(ctx, `(data #>> '{spec,gateway,name}')`, atespace, gateway, limit)
+	return s.listNamesByField(ctx, tasksTable, `(data #>> '{spec,gateway,name}')`, atespace, gateway, limit)
 }
 
-// listTaskNamesByField queries task names in atespace where fieldExpr equals
-// value, newest first, without reading or unmarshaling the JSON payload.
-// fieldExpr must be a constant SQL expression matching a tasks index.
-func (s *Store) listTaskNamesByField(ctx context.Context, fieldExpr, atespace, value string, limit int64) ([]string, error) {
+func (s *Store) ListWorkspaceNamesBySetupGateway(ctx context.Context, atespace, gateway string, limit int64) ([]string, error) {
+	return s.listNamesByField(ctx, workspacesTable, `(data #>> '{spec,setup,gateway,name}')`, atespace, gateway, limit)
+}
+
+// listNamesByField returns names in one atespace, newest first.
+// tbl and fieldExpr must be SQL constants.
+func (s *Store) listNamesByField(ctx context.Context, tbl table, fieldExpr, atespace, value string, limit int64) ([]string, error) {
 	if value == "" {
 		return nil, nil
 	}
-	query := `SELECT name FROM tasks WHERE atespace = $1 AND ` + fieldExpr + ` = $2 ORDER BY saved_at DESC, name`
+	query := `SELECT name FROM ` + string(tbl) + ` WHERE atespace = $1 AND ` + fieldExpr + ` = $2 ORDER BY saved_at DESC, name`
 	args := []any{defaultAtespace(atespace), value}
 	if limit > 0 {
 		query += ` LIMIT $3`
@@ -283,11 +286,11 @@ func (s *Store) listTaskNamesByField(ctx context.Context, fieldExpr, atespace, v
 	}
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing task names: %w", err)
+		return nil, fmt.Errorf("listing %s names: %w", tbl, err)
 	}
 	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("listing task names: %w", err)
+		return nil, fmt.Errorf("listing %s names: %w", tbl, err)
 	}
 	return names, nil
 }
