@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/ax/internal/substrate"
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	"gopkg.in/yaml.v3"
 )
@@ -60,13 +61,32 @@ func actorRequest(ctx context.Context, client *http.Client, routerURL, atespace,
 		req.Header.Set("Content-Type", "application/yaml")
 	}
 	req.Header.Set("ate-target-actor", atespace+"/"+actor)
+	d := substrate.DispatcherFrom(ctx)
+	if err := d.Dispatch(ctx); err != nil {
+		return 0, "", err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
+		d.Uncertain(method + " " + path)
 		return 0, "", err
+	}
+	if !runnerSettled(resp) {
+		d.Uncertain(method + " " + path)
 	}
 	reply, _ := io.ReadAll(io.LimitReader(resp.Body, maxRunnerReplyBytes))
 	_ = resp.Body.Close()
 	return resp.StatusCode, strings.TrimSpace(string(reply)), nil
+}
+
+// runnerSettled reports if resp says that the request can take no later effect:
+// a success, a client error other than a timeout, or a reply of the runner
+// itself. A router or a proxy can give other replies while the request is still
+// on its way.
+func runnerSettled(resp *http.Response) bool {
+	code := resp.StatusCode
+	return code >= 200 && code < 300 ||
+		code >= 400 && code < 500 && code != http.StatusRequestTimeout ||
+		resp.Header.Get("X-AX-Runner") == "1"
 }
 
 // pushToRunner posts body to path on the actor's runner, retrying every
@@ -82,7 +102,7 @@ func pushToRunner(ctx context.Context, client *http.Client, routerURL, atespace,
 			return nil
 		case err == nil && code >= 400 && code < 500:
 			return fmt.Errorf("runner rejected %s: HTTP %d: %s", path, code, reply)
-		case errors.Is(err, errNoRouter):
+		case errors.Is(err, errNoRouter), errors.Is(err, substrate.ErrDispatchRefused):
 			return err
 		case err == nil:
 			err = fmt.Errorf("HTTP %d: %s", code, reply)
@@ -98,11 +118,14 @@ func pushToRunner(ctx context.Context, client *http.Client, routerURL, atespace,
 // waitWorkspaceReady polls the runner's workspace check every interval until
 // it reports the workspace ready (nil) or setup failed (an error wrapping
 // errSetupFailed with the runner's reason), or until ctx is done. It fails at
-// once with errNoRouter when the router's address is unset.
+// once with errNoRouter when the router's address is unset, and when a
+// dispatch is refused.
 func waitWorkspaceReady(ctx context.Context, client *http.Client, routerURL, atespace, actor string, interval time.Duration) error {
 	for {
 		code, reply, err := actorRequest(ctx, client, routerURL, atespace, actor, http.MethodGet, workspaceCheckPath, nil)
-		if errors.Is(err, errNoRouter) {
+		// A dispatch that fails because ctx is done is the end of the wait.
+		// Another refusal stays a refusal, even if ctx ends at the same time.
+		if errors.Is(err, errNoRouter) || errors.Is(err, substrate.ErrDispatchRefused) && !errors.Is(err, ctx.Err()) {
 			return err
 		}
 		if err == nil {

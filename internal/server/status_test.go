@@ -57,6 +57,7 @@ func TestTasksGoThroughHelpers(t *testing.T) {
 		"getStoredTask": true, "getTask": true, "listTasks": true,
 		"saveTask": true, "updateTask": true, "deleteTask": true,
 		"findTaskByWorkspace": true, "findTaskByGateway": true,
+		"admitTask": true, // reads and writes no task
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {

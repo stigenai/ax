@@ -30,12 +30,14 @@ go_test(
     name = "controller_test",
     srcs = [
         "actorhttp_test.go",
+        "dispatch_test.go",
+        "export_test.go",
         "profile_test.go",
         "task_test.go",
         "workspace_test.go",
     ],
+    embed = [":controller"],
     deps = [
-        ":controller",
         "//internal/substrate",
         "//internal/substrate/substratetest",
         "//internal/workspace",

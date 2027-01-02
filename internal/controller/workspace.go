@@ -446,6 +446,10 @@ func isNonRetryableSetupError(err error) bool {
 	if errors.As(err, &se) && se.nonRetryable {
 		return true
 	}
+	// Another operation has the task, so a new setup actor gets a refusal too.
+	if errors.Is(err, substrate.ErrDispatchRefused) {
+		return true
+	}
 	switch status.Code(err) {
 	case codes.Canceled, codes.InvalidArgument, codes.PermissionDenied, codes.Unauthenticated:
 		return true

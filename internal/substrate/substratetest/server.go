@@ -19,6 +19,7 @@ package substratetest
 import (
 	"context"
 	"net"
+	"path"
 	"sync"
 	"testing"
 
@@ -65,7 +66,12 @@ type Server struct {
 	onDeleteActor    func()
 	deleteActorCalls int
 	deleteTagCalls   int
+	intercept        Interceptor
 }
+
+// Interceptor runs in place of each call. next runs the call as the Server
+// does without an interceptor.
+type Interceptor func(method string, next func() (any, error)) (any, error)
 
 // NewServer starts a Server with nothing in it. It stops when the test ends.
 func NewServer(tb testing.TB) *Server {
@@ -81,7 +87,7 @@ func NewServer(tb testing.TB) *Server {
 	if err != nil {
 		tb.Fatalf("listen: %v", err)
 	}
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(s.unary))
 	ateapipb.RegisterControlServer(grpcServer, s)
 	go func() { _ = grpcServer.Serve(lis) }()
 	tb.Cleanup(grpcServer.Stop)
@@ -97,6 +103,27 @@ func NewServer(tb testing.TB) *Server {
 // Client returns a client connected to s.
 func (s *Server) Client() *substrate.Client {
 	return s.client
+}
+
+// SetInterceptor makes fn run in place of every later call. fn runs without
+// the Server's lock held, so it may call the Server or block.
+func (s *Server) SetInterceptor(fn Interceptor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.intercept = fn
+}
+
+func (s *Server) unary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	s.mu.Lock()
+	intercept := s.intercept
+	s.mu.Unlock()
+	if intercept == nil {
+		return handler(ctx, req)
+	}
+	// A call that the client gave up on still takes effect when it is released.
+	return intercept(path.Base(info.FullMethod), func() (any, error) {
+		return handler(context.WithoutCancel(ctx), req)
+	})
 }
 
 // SetErrors replaces the errors calls fail with.

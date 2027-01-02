@@ -16,6 +16,7 @@ package controller_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -137,6 +138,16 @@ func TestHTTPSetupRunner_RejectedPushIsNotRetried(t *testing.T) {
 	}
 	if got := f.polls.Load(); got != 0 {
 		t.Errorf("workspace checks = %d, want 0 after a rejected push", got)
+	}
+}
+
+// The wait itself fails at once. It does not poll until its context ends.
+func TestWaitWorkspaceReady_NoRouter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	err := controller.WaitWorkspaceReady(ctx, http.DefaultClient, "", "default", "actor", 10*time.Millisecond)
+	if !errors.Is(err, controller.ErrNoRouter) {
+		t.Errorf("waitWorkspaceReady = %v, want errNoRouter", err)
 	}
 }
 

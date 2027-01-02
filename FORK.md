@@ -775,3 +775,21 @@ Entries are in stack order, the same order as the commits.
 **Reason:** A restart or a stale worker must not send a second suspend or create.
 
 **Removal condition:** Remove the carry when upstream has an equivalent snapshot protocol.
+
+## Task operation checks in ax-server
+
+**Bead:** `ax-wa5s3g` · **Branch:** `stigenai/deploy` · **Upstream status:** `upstream-candidate`
+
+**Upstream files edited:** `internal/server/server.go`, `internal/server/status_test.go`, `internal/controller/task.go`, `internal/controller/actorhttp.go`, `internal/controller/actorhttp_test.go`, `internal/controller/workspace.go`, `internal/substrate/client.go`, `internal/substrate/substratetest/server.go`, `internal/metadata/server.go`, `internal/store/store.go`, and the `BUILD.bazel` files of these packages.
+
+**New files:** `internal/substrate/dispatch.go`, `internal/substrate/substratetest/refuse.go`, `internal/controller/export_test.go`, and the `dispatch_test.go`, `dispatch_internal_test.go` and `operation*_test.go` files.
+
+**Tests:** `TestTaskOperation*`, `TestDispatchInterceptorReadPrefixes`, `TestSnapshotConcurrentResumeDelete`, `TestSnapshotTaskRecreation`, `TestClientClose`, `TestWaitWorkspaceReady_NoRouter` and `TestRunnerResponseHeader`. The PostgreSQL subtests need `AX_TEST_POSTGRES_URL`.
+
+**Notes:** `CreateTask`, `DeleteTask`, `SuspendTask` and `ResumeTask` admit one operation each. These methods check the token before each Substrate mutation, runner request and task write. A Workspace snapshot tag build inside `CreateTask` is a part of that operation. A build inside `CreateWorkspace` is not, and the cleanup of a setup actor is not. grpc-go can send a refused stream again inside one call, so ax-server checks the token for that send too. A tracked mutation uses a second Control connection with gRPC policy retries off. All other calls keep the policy retries. The store text can name the token. A conflict or an admission error reaches the caller without that text. For a tracked request, the runner client uses HTTP/1.1 only, opens a new connection and follows no redirect. HTTP/2 sends a refused stream again with no check. A caller that lost the name gets `FailedPrecondition`. If the result of a request is unknown, ax-server keeps the operation row and logs one warning with `atespace`, `task`, `token` and `method`. Do not remove such a row because of its age. The request can still take effect. A retained row stops `ReserveSnapshot` of that name.
+
+The runner adds the header `X-AX-Runner: 1` to its replies. A reply from an older runner, other than a 2xx or a 4xx (not 408), leaves the operation open. Use the new runner image first. Stop all old ax-server replicas before you rely on the checks.
+
+**Reason:** A stale caller must not change the task or the actor of the next caller.
+
+**Removal condition:** Remove the carry when upstream has an equivalent check.

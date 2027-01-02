@@ -360,6 +360,12 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 		task.Status.ResolvedArgv = slices.Clone(task.Spec.Commands)
 	}
 
+	ctx, finish, err := s.admitTask(ctx, "CreateTask", store.TaskOperation{Atespace: atespace, TaskName: taskName, Absent: true})
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+
 	// New tasks start suspended.
 	if err := s.taskManager.Create(ctx, task, workspace, gateway); err != nil {
 		slog.Error("provisioning task on substrate failed", "atespace", atespace, "task", taskName, "error", err)
@@ -388,7 +394,11 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 // request's context may already be done, so it does not bound the removal. A
 // lost task lock does: the actor can belong to the new holder.
 func (s *Server) deleteFailedCreate(ctx context.Context, task *v1alpha1.Task) {
-	ctx, cancel := context.WithTimeout(lock.Detach(ctx), 15*time.Second)
+	// Detach drops the values of ctx, and the removal needs the operation: it
+	// must not run after another caller took the name.
+	op, _ := store.TaskOperationFrom(ctx)
+	detached := substrate.WithDispatcher(store.WithTaskOperation(lock.Detach(ctx), op), substrate.DispatcherFrom(ctx))
+	ctx, cancel := context.WithTimeout(detached, 15*time.Second)
 	defer cancel()
 	if err := s.taskManager.DeleteTask(ctx, task); err != nil {
 		slog.Warn("could not remove the actor of a failed create", "atespace", task.GetMetadata().GetAtespace(), "task", task.GetMetadata().GetName(), "error", err)
@@ -412,7 +422,7 @@ func (s *Server) saveNewTask(ctx context.Context, task *v1alpha1.Task, workspace
 	}
 	defer unlockGateway()
 	if err := s.saveTask(ctx, task); err != nil {
-		return status.Errorf(codes.Internal, "saving task: %v", err)
+		return storeError(err, "saving task")
 	}
 	return nil
 }
@@ -446,7 +456,7 @@ func (s *Server) DeleteTask(ctx context.Context, req *v1alpha1.DeleteTaskRequest
 	}
 	atespace := atespaceOrDefault(req.Atespace)
 
-	ctx, task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
+	ctx, task, unlock, err := s.lockStoredTask(ctx, "DeleteTask", atespace, req.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -458,7 +468,7 @@ func (s *Server) DeleteTask(ctx context.Context, req *v1alpha1.DeleteTaskRequest
 	}
 	task.Metadata.DeleteTime = timestamppb.Now()
 	if err := s.saveTask(ctx, task); err != nil {
-		return nil, status.Errorf(codes.Internal, "updating task delete_time: %v", err)
+		return nil, storeError(err, "updating task delete_time")
 	}
 
 	if err := s.deleteTask(ctx, task); err != nil {
@@ -473,7 +483,7 @@ func (s *Server) SuspendTask(ctx context.Context, req *v1alpha1.SuspendTaskReque
 	}
 	atespace := atespaceOrDefault(req.Atespace)
 
-	ctx, task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
+	ctx, task, unlock, err := s.lockStoredTask(ctx, "SuspendTask", atespace, req.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -500,7 +510,7 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
 	}
 	atespace := atespaceOrDefault(req.Atespace)
 
-	ctx, task, unlock, err := s.lockStoredTask(ctx, atespace, req.Name)
+	ctx, task, unlock, err := s.lockStoredTask(ctx, "ResumeTask", atespace, req.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -531,45 +541,104 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
 // Substrate reconcile (SuspendTask or ResumeTask) succeeds:
 //   - Clears metadata.delete_time if set by an earlier failed DeleteTask,
 //     canceling that pending deletion.
-//   - Persists the updated task or status, returning a gRPC Internal status
-//     error if the store write fails.
+//   - Persists the updated task or status. If the write fails, it returns the
+//     gRPC status error of storeError.
 func (s *Server) clearStoredTaskState(ctx context.Context, task *v1alpha1.Task) error {
 	atespace, taskName := task.GetMetadata().GetAtespace(), task.GetMetadata().GetName()
 	task.Status = storedStatus(task.Status)
 	if task.GetMetadata().GetDeleteTime() != nil {
 		task.Metadata.DeleteTime = nil
 		if err := s.saveTask(ctx, task); err != nil {
-			return status.Errorf(codes.Internal, "clearing task delete_time: %v", err)
+			return storeError(err, "clearing task delete_time")
 		}
 		return nil
 	}
 	if err := s.updateTask(ctx, atespace, taskName, task.Status); err != nil {
-		return status.Errorf(codes.Internal, "updating task status: %v", err)
+		return storeError(err, "updating task status")
 	}
 	return nil
 }
 
 // substrateError returns err from Substrate as a gRPC status error prefixed
-// with msg: FailedPrecondition if the task's actor no longer exists,
+// with msg: FailedPrecondition if the task's actor no longer exists or another
+// operation took the task,
 // Unavailable if a retry may fix it (substrate.IsTransientError),
 // ResourceExhausted if the worker pool is full, and Internal otherwise.
 func substrateError(err error, msg string) error {
 	code := codes.Internal
 	switch {
-	case errors.Is(err, controller.ErrActorNotFound):
+	case errors.Is(err, controller.ErrActorNotFound), errors.Is(err, store.ErrTaskConflict):
 		code = codes.FailedPrecondition
 	case substrate.IsTransientError(err):
 		code = codes.Unavailable
 	case status.Code(err) == codes.ResourceExhausted:
 		code = codes.ResourceExhausted
 	}
-	return status.Errorf(code, "%s: %v", msg, err)
+	return status.Errorf(code, "%s: %v", msg, withoutConflictDetail(err))
 }
 
-// lockStoredTask takes the task's exclusive lock and loads its stored record.
-// When err is nil, the caller does its work with held and must call unlock. err
-// is a gRPC status error.
-func (s *Server) lockStoredTask(ctx context.Context, atespace, name string) (held context.Context, task *v1alpha1.Task, unlock func(), err error) {
+// withoutConflictDetail returns the bare store.ErrTaskConflict for an error
+// that wraps it, because the store's text can name the operation token.
+func withoutConflictDetail(err error) error {
+	if errors.Is(err, store.ErrTaskConflict) {
+		return store.ErrTaskConflict
+	}
+	return err
+}
+
+// storeError returns err from a task write as a gRPC status error prefixed with
+// msg: FailedPrecondition if another operation took the task, and Internal
+// otherwise.
+func storeError(err error, msg string) error {
+	code := codes.Internal
+	if errors.Is(err, store.ErrTaskConflict) {
+		code = codes.FailedPrecondition
+	}
+	return status.Errorf(code, "%s: %v", msg, withoutConflictDetail(err))
+}
+
+// finishTimeout bounds the store call that ends a task operation.
+const finishTimeout = 5 * time.Second
+
+// admitTask admits op, which gets a new token, for the RPC method. The caller
+// holds the lock of the task's name. It does its work with held, which makes
+// each Substrate and router attempt and each task write check the token, and
+// calls finish before it releases the lock. err is a gRPC status error.
+func (s *Server) admitTask(ctx context.Context, method string, op store.TaskOperation) (held context.Context, finish func(), err error) {
+	op.Token = uuid.NewString()
+	if err := s.store.BeginTaskOperation(ctx, op); err != nil {
+		// The store's error can name the token, so the caller does not get it.
+		slog.Warn("could not admit task operation", "atespace", op.Atespace, "task", op.TaskName, "method", method, "error", err)
+		if !errors.Is(err, store.ErrTaskConflict) {
+			err = errors.New("store error")
+		}
+		return nil, nil, storeError(err, "admitting task operation")
+	}
+	d := substrate.NewDispatcher(func(ctx context.Context) error {
+		return s.store.DispatchTaskOperation(ctx, op)
+	})
+	finish = func() {
+		log := slog.With("atespace", op.Atespace, "task", op.TaskName, "token", op.Token, "method", method)
+		// A request that can still take effect keeps the operation, so that
+		// no snapshot reserves the task.
+		if call := d.UncertainCall(); call != "" {
+			log.Warn("task operation stays open: the result of a request is unknown", "call", call)
+			return
+		}
+		// The request's context may already be done.
+		ctx, cancel := context.WithTimeout(context.Background(), finishTimeout)
+		defer cancel()
+		if err := s.store.FinishTaskOperation(ctx, op); err != nil {
+			log.Warn("could not finish task operation", "error", err)
+		}
+	}
+	return substrate.WithDispatcher(store.WithTaskOperation(ctx, op), d), finish, nil
+}
+
+// lockStoredTask takes the task's exclusive lock, loads its stored record and
+// admits the operation of the RPC method on it. When err is nil, the caller does
+// its work with held and must call unlock. err is a gRPC status error.
+func (s *Server) lockStoredTask(ctx context.Context, method, atespace, name string) (held context.Context, task *v1alpha1.Task, unlock func(), err error) {
 	held, unlock, err = s.locker.Lock(ctx, "task", atespace, name)
 	if err != nil {
 		return nil, nil, nil, status.Errorf(codes.Aborted, "locking task %s/%s: %v", atespace, name, err)
@@ -582,7 +651,13 @@ func (s *Server) lockStoredTask(ctx context.Context, atespace, name string) (hel
 		}
 		return nil, nil, nil, status.Errorf(codes.Internal, "getting task: %v", err)
 	}
-	return held, task, unlock, nil
+	held, finish, err := s.admitTask(held, method, store.TaskOperation{Atespace: atespace, TaskName: name, TaskUID: task.GetMetadata().GetUid()})
+	if err != nil {
+		unlock()
+		return nil, nil, nil, err
+	}
+	release := unlock
+	return held, task, func() { finish(); release() }, nil
 }
 
 // Task storage and Substrate.
@@ -708,13 +783,16 @@ func (s *Server) deleteTask(ctx context.Context, task *v1alpha1.Task) error {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return status.Error(codes.DeadlineExceeded, err.Error())
 		}
+		if errors.Is(err, store.ErrTaskConflict) {
+			return status.Errorf(codes.FailedPrecondition, "cleaning up substrate resources for task %s/%s: %v", atespace, name, store.ErrTaskConflict)
+		}
 		if st, ok := status.FromError(err); ok && st.Code() != codes.Unknown {
 			return err
 		}
 		return status.Errorf(codes.Internal, "cleaning up substrate resources for task %s/%s: %v", atespace, name, err)
 	}
 	if err := s.store.DeleteTask(ctx, atespace, name); err != nil {
-		return status.Errorf(codes.Internal, "deleting task record: %v", err)
+		return storeError(err, "deleting task record")
 	}
 	return nil
 }

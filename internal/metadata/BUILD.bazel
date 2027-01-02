@@ -16,7 +16,10 @@ go_library(
 
 go_test(
     name = "metadata_test",
-    srcs = ["server_test.go"],
+    srcs = [
+        "dispatch_test.go",
+        "server_test.go",
+    ],
     embed = [":metadata"],
     deps = [
         "//pkg/apis/v1alpha1",

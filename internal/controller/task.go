@@ -112,7 +112,8 @@ func (m *TaskManager) Client() *substrate.Client {
 }
 
 func newProbeHTTPClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	base := http.DefaultTransport.(*http.Transport)
+	transport, tracked := base.Clone(), base.Clone()
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		ServerName: defaultRouterServerName,
@@ -130,11 +131,46 @@ func newProbeHTTPClient() *http.Client {
 			tlsCfg.RootCAs = pool
 		}
 	}
-	transport.TLSClientConfig = tlsCfg
+	// Each transport gets its own config, because the first use of an HTTP/2
+	// transport adds "h2" to the protocols that it offers.
+	transport.TLSClientConfig, tracked.TLSClientConfig = tlsCfg, tlsCfg.Clone()
+	// HTTP/2 sends a refused stream again inside Do, with no dispatch.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	tracked.Protocols = protocols
+	// On a reused connection the transport resends a GET on its own, with no
+	// dispatch.
+	// ponytail: one handshake per probe; track connection reuse per request if
+	// that costs too much.
+	tracked.DisableKeepAlives = true
 	return &http.Client{
 		Timeout:   2 * time.Second,
-		Transport: transport,
+		Transport: probeTransport{tracked: tracked, untracked: transport},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// A redirect would send a request that no dispatch permitted.
+			if substrate.DispatcherFrom(req.Context()) != nil {
+				return http.ErrUseLastResponse
+			}
+			// The limit of the default policy, which this function replaces.
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		},
 	}
+}
+
+// probeTransport sends a request that an operation tracks on a transport that
+// never sends it a second time.
+type probeTransport struct {
+	tracked, untracked *http.Transport
+}
+
+func (p probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if substrate.DispatcherFrom(req.Context()) != nil {
+		return p.tracked.RoundTrip(req)
+	}
+	return p.untracked.RoundTrip(req)
 }
 
 // ensureSubstrateResources resolves the effective Profile and makes sure the
@@ -360,6 +396,8 @@ func (m *TaskManager) Resume(ctx context.Context, task *v1alpha1.Task, ws *v1alp
 	default:
 		err = waitWorkspaceReady(pollCtx, m.httpClient, m.RouterURL, atespace, actorName, workspaceReadyPollInterval)
 		switch {
+		case errors.Is(err, substrate.ErrDispatchRefused):
+			return err
 		case err == nil:
 			workspaceReady = true
 		case errors.Is(err, errSetupFailed) && workspaceReady:
@@ -486,6 +524,10 @@ func (m *TaskManager) delete(ctx context.Context, atespace, taskName string, ski
 		return nil
 	}
 	if err := m.deleteTaskTemplates(ctx, atespace, taskName); err != nil {
+		// Another operation has the task, so this one must not remove it.
+		if errors.Is(err, substrate.ErrDispatchRefused) {
+			return err
+		}
 		slog.Warn("could not clean up actor templates for task", "task", taskName, "error", err)
 	}
 	return nil
@@ -512,6 +554,10 @@ func (m *TaskManager) deleteTaskTemplates(ctx context.Context, atespace, taskNam
 	Retry:
 		for attempt := 0; attempt < 5; attempt++ {
 			delErr = m.client.DeleteActorTemplate(ctx, atespace, name)
+			// A refusal must not become the context's error or a warning.
+			if errors.Is(delErr, substrate.ErrDispatchRefused) {
+				return delErr
+			}
 			if delErr == nil || status.Code(delErr) == codes.NotFound {
 				delErr = nil
 				break

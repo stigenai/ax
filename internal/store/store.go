@@ -127,6 +127,8 @@ type SnapshotReserver interface {
 
 // Store defines the storage interface for AX resources.
 type Store interface {
+	TaskOperator
+
 	SaveTask(ctx context.Context, task *v1alpha1.Task) error
 	GetTask(ctx context.Context, atespace, name string) (*v1alpha1.Task, error)
 	ListTasks(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Task, error)
