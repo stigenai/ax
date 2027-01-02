@@ -424,6 +424,28 @@ func (s *MemoryStore) ListWorkspaces(ctx context.Context, atespace string, limit
 	return paginate(result, limit, offset), nil
 }
 
+func (s *MemoryStore) ListWorkspaceNamesBySetupGateway(_ context.Context, atespace, gateway string, limit int64) ([]string, error) {
+	if gateway == "" {
+		return nil, nil
+	}
+	if atespace == "" {
+		atespace = "default"
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var names []string
+	for _, ws := range s.workspaces {
+		if ws.GetMetadata().GetAtespace() == atespace && ws.GetSpec().GetSetup().GetGateway().GetName() == gateway {
+			names = append(names, ws.GetMetadata().GetName())
+		}
+	}
+	slices.Sort(names)
+	if limit > 0 && int64(len(names)) > limit {
+		names = names[:limit]
+	}
+	return names, nil
+}
+
 func (s *MemoryStore) UpdateWorkspaceStatus(ctx context.Context, atespace, name string, status *v1alpha1.WorkspaceStatus) error {
 	key := taskKey(atespace, name)
 

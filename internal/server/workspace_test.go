@@ -75,8 +75,13 @@ func newPrewarmWorkspaceTestServer(t *testing.T, coord controller.SetupRunner) (
 
 func newPrewarmWorkspaceTestServerWithManager(t *testing.T, coord controller.SetupRunner) (*server.Server, *substratetest.Server, *controller.WorkspaceManager) {
 	t.Helper()
+	return newPrewarmWorkspaceTestServerWithStore(t, coord, memory.NewStore())
+}
+
+func newPrewarmWorkspaceTestServerWithStore(t *testing.T, coord controller.SetupRunner, backing store.Store) (*server.Server, *substratetest.Server, *controller.WorkspaceManager) {
+	t.Helper()
 	sub := substratetest.NewServer(t)
-	st := &ctxCheckingWorkspaceStore{Store: memory.NewStore()}
+	st := &ctxCheckingWorkspaceStore{Store: backing}
 	locker := lock.NewMemoryLocker()
 	wsMgr := controller.NewWorkspaceManager(sub.Client(), controller.WorkspaceManagerOptions{
 		Locker:      locker,
@@ -139,7 +144,23 @@ func TestCreateWorkspace_Immutability(t *testing.T) {
 
 func TestWorkspacePrewarmLifecycle(t *testing.T) {
 	coord := &testSetupRunner{}
-	srv, sub := newPrewarmWorkspaceTestServer(t, coord)
+	st := memory.NewStore()
+	srv, sub, _ := newPrewarmWorkspaceTestServerWithStore(t, coord, st)
+	coord.fn = func(ctx context.Context, _, _ string) error {
+		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		if _, err := srv.DeleteGateway(ctx, &v1alpha1.DeleteGatewayRequest{Name: "setup-gw"}); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("DeleteGateway during setup = %v, want FailedPrecondition", err)
+		}
+		gw, err := st.GetGateway(ctx, "default", "setup-gw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := srv.UpdateGateway(ctx, &v1alpha1.UpdateGatewayRequest{Gateway: gw}); err != nil {
+			t.Fatalf("UpdateGateway during setup: %v", err)
+		}
+		return nil
+	}
 	ctx := t.Context()
 
 	wsSpec := &v1alpha1.WorkspaceSpec{
@@ -200,10 +221,9 @@ func TestWorkspacePrewarmLifecycle(t *testing.T) {
 		t.Fatalf("ListTags = (%+v, %v), want 1 prewarmed tag", tags, err)
 	}
 
-	// Idempotent re-apply returns Ready without re-running setup, even if the
-	// temporary setup gateway has since been deleted.
-	if _, err := srv.DeleteGateway(ctx, &v1alpha1.DeleteGatewayRequest{Name: "setup-gw"}); err != nil {
-		t.Fatalf("DeleteGateway(setup-gw): %v", err)
+	// Simulate an older store with a missing setup Gateway.
+	if err := st.DeleteGateway(ctx, "default", "setup-gw"); err != nil {
+		t.Fatalf("remove stored Gateway: %v", err)
 	}
 	again, err := srv.CreateWorkspace(ctx, &v1alpha1.CreateWorkspaceRequest{
 		Workspace: &v1alpha1.Workspace{
