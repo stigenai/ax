@@ -36,7 +36,7 @@ func (s *Server) GetGateway(ctx context.Context, req *v1alpha1.GetGatewayRequest
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, status.Errorf(codes.NotFound, "gateway %q not found in atespace %q", req.Name, atespace)
 		}
-		return nil, status.Errorf(codes.Internal, "getting gateway: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "getting gateway")
 	}
 	return gw, nil
 }
@@ -52,7 +52,7 @@ func (s *Server) ListGateways(ctx context.Context, req *v1alpha1.ListGatewaysReq
 	}
 	gateways, err := s.store.ListGateways(ctx, atespace)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "listing gateways: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "listing gateways")
 	}
 	// The store returns every gateway; the page starts at offset.
 	gateways, next := pageOf(gateways[min(offset, int64(len(gateways))):], atespace, offset, size)
@@ -90,13 +90,13 @@ func (s *Server) saveGateway(ctx context.Context, gw *v1alpha1.Gateway, create b
 	// Acquire exclusive lock for this gateway
 	ctx, unlock, err := s.locker.Lock(ctx, "gateway", atespace, gwName)
 	if err != nil {
-		return nil, status.Errorf(codes.Aborted, "locking gateway %s/%s: %v", atespace, gwName, err)
+		return nil, lockError(err, "gateway", atespace, gwName)
 	}
 	defer unlock()
 
 	existing, err := s.store.GetGateway(ctx, atespace, gwName)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, status.Errorf(codes.Internal, "getting gateway: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "getting gateway")
 	}
 	exists := err == nil
 	if create && exists {
@@ -108,7 +108,7 @@ func (s *Server) saveGateway(ctx context.Context, gw *v1alpha1.Gateway, create b
 	gw.Metadata = defaultMetadata(gw.Metadata, existing.GetMetadata())
 
 	if err := s.store.SaveGateway(ctx, gw); err != nil {
-		return nil, status.Errorf(codes.Internal, "saving gateway: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "saving gateway")
 	}
 	return gw, nil
 }
@@ -123,7 +123,7 @@ func (s *Server) DeleteGateway(ctx context.Context, req *v1alpha1.DeleteGatewayR
 	// Acquire exclusive lock for this gateway
 	ctx, unlock, err := s.locker.Lock(ctx, "gateway", atespace, gwName)
 	if err != nil {
-		return nil, status.Errorf(codes.Aborted, "locking gateway %s/%s: %v", atespace, gwName, err)
+		return nil, lockError(err, "gateway", atespace, gwName)
 	}
 	defer unlock()
 
@@ -131,7 +131,7 @@ func (s *Server) DeleteGateway(ctx context.Context, req *v1alpha1.DeleteGatewayR
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, status.Errorf(codes.NotFound, "gateway %q not found in atespace %q", gwName, atespace)
 		}
-		return nil, status.Errorf(codes.Internal, "getting gateway: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "getting gateway")
 	}
 	task, err := s.findTaskByGateway(ctx, atespace, gwName)
 	if err != nil {
@@ -148,7 +148,7 @@ func (s *Server) DeleteGateway(ctx context.Context, req *v1alpha1.DeleteGatewayR
 		return nil, status.Errorf(codes.FailedPrecondition, "gateway %q in atespace %q is still used for setup by workspace %q", gwName, atespace, workspace)
 	}
 	if err := s.store.DeleteGateway(ctx, atespace, gwName); err != nil {
-		return nil, status.Errorf(codes.Internal, "deleting gateway: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "deleting gateway")
 	}
 	return &emptypb.Empty{}, nil
 }

@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/ax/internal/apivalidation"
@@ -42,7 +43,7 @@ func (s *Server) GetWorkspace(ctx context.Context, req *v1alpha1.GetWorkspaceReq
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, status.Errorf(codes.NotFound, "workspace %q not found in atespace %q", req.Name, atespace)
 		}
-		return nil, status.Errorf(codes.Internal, "getting workspace: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "getting workspace")
 	}
 	return ws, nil
 }
@@ -59,7 +60,7 @@ func (s *Server) ListWorkspaces(ctx context.Context, req *v1alpha1.ListWorkspace
 	// One workspace more than the page shows whether another page follows.
 	workspaces, err := s.store.ListWorkspaces(ctx, atespace, size+1, offset)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "listing workspaces: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "listing workspaces")
 	}
 	workspaces, next := pageOf(workspaces, atespace, offset, size)
 	return &v1alpha1.ListWorkspacesResponse{Workspaces: workspaces, NextPageToken: next}, nil
@@ -82,7 +83,7 @@ func (s *Server) CreateWorkspace(ctx context.Context, req *v1alpha1.CreateWorksp
 	atespace, wsName := ws.Metadata.Atespace, ws.Metadata.Name
 	ctx, unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
 	if err != nil {
-		return nil, status.Errorf(codes.Aborted, "locking workspace %s/%s: %v", atespace, wsName, err)
+		return nil, lockError(err, "workspace", atespace, wsName)
 	}
 	defer unlock()
 
@@ -103,7 +104,7 @@ func (s *Server) lookupSetupGateway(ctx context.Context, atespace string, spec *
 		return nil, status.Errorf(codes.FailedPrecondition, "gateway %q not found in atespace %q", gwName, atespace)
 	}
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "getting gateway %q: %v", gwName, err)
+		return nil, storeStatusError(codes.Internal, err, fmt.Sprintf("getting gateway %q", gwName))
 	}
 	return gw, nil
 }
@@ -117,7 +118,7 @@ func (s *Server) saveOrLoadWorkspace(ctx context.Context, ws *v1alpha1.Workspace
 	atespace, wsName := ws.Metadata.Atespace, ws.Metadata.Name
 	existing, err := s.store.GetWorkspace(ctx, atespace, wsName)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, nil, status.Errorf(codes.Internal, "checking existing workspace: %v", err)
+		return nil, nil, storeStatusError(codes.Internal, err, "checking existing workspace")
 	}
 	if err == nil {
 		if !workspaceSpecEqual(existing.GetSpec(), ws.GetSpec()) {
@@ -150,7 +151,7 @@ func (s *Server) saveOrLoadWorkspace(ctx context.Context, ws *v1alpha1.Workspace
 		ws.Status = &v1alpha1.WorkspaceStatus{Phase: v1alpha1.WorkspacePhasePreparing}
 	}
 	if err := s.store.SaveWorkspace(ctx, ws); err != nil {
-		return nil, nil, status.Errorf(codes.Internal, "saving workspace: %v", err)
+		return nil, nil, storeStatusError(codes.Internal, err, "saving workspace")
 	}
 	return ws, setupGateway, nil
 }
@@ -166,7 +167,7 @@ func (s *Server) prepareWorkspace(ctx context.Context, ws *v1alpha1.Workspace, s
 	statusCtx, cancel := context.WithTimeout(lock.Detach(ctx), workspaceStatusUpdateTimeout)
 	defer cancel()
 	if err := s.store.UpdateWorkspaceStatus(statusCtx, atespace, wsName, st); err != nil {
-		return nil, status.Errorf(codes.Internal, "updating workspace status: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "updating workspace status")
 	}
 	if prepErr == nil {
 		return ws, nil
@@ -191,7 +192,7 @@ func (s *Server) DeleteWorkspace(ctx context.Context, req *v1alpha1.DeleteWorksp
 	// Acquire exclusive lock for this workspace.
 	ctx, unlock, err := s.locker.Lock(ctx, "workspace", atespace, wsName)
 	if err != nil {
-		return nil, status.Errorf(codes.Aborted, "locking workspace %s/%s: %v", atespace, wsName, err)
+		return nil, lockError(err, "workspace", atespace, wsName)
 	}
 	defer unlock()
 
@@ -200,7 +201,7 @@ func (s *Server) DeleteWorkspace(ctx context.Context, req *v1alpha1.DeleteWorksp
 		return nil, status.Errorf(codes.NotFound, "workspace %q not found in atespace %q", wsName, atespace)
 	}
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "getting workspace: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "getting workspace")
 	}
 	task, err := s.findTaskByWorkspace(ctx, atespace, wsName)
 	if err != nil {
@@ -214,7 +215,7 @@ func (s *Server) DeleteWorkspace(ctx context.Context, req *v1alpha1.DeleteWorksp
 		return nil, substrateError(err, "deleting workspace resources on substrate")
 	}
 	if err := s.store.DeleteWorkspace(ctx, atespace, wsName); err != nil {
-		return nil, status.Errorf(codes.Internal, "deleting workspace: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "deleting workspace")
 	}
 	return &emptypb.Empty{}, nil
 }

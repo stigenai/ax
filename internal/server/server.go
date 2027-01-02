@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -246,7 +247,7 @@ func (s *Server) GetTask(ctx context.Context, req *v1alpha1.GetTaskRequest) (*v1
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, status.Errorf(codes.NotFound, "task %q not found in atespace %q", req.Name, atespace)
 		}
-		return nil, status.Errorf(codes.Internal, "getting task: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "getting task")
 	}
 	return task, nil
 }
@@ -263,7 +264,7 @@ func (s *Server) ListTasks(ctx context.Context, req *v1alpha1.ListTasksRequest) 
 	// One task more than the page shows whether another page follows.
 	tasks, err := s.listTasks(ctx, atespace, size+1, offset)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "listing tasks: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "listing tasks")
 	}
 	tasks, next := pageOf(tasks, atespace, offset, size)
 	return &v1alpha1.ListTasksResponse{Tasks: tasks, NextPageToken: next}, nil
@@ -296,7 +297,7 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 	// Acquire exclusive lock for this task.
 	ctx, unlock, err := s.locker.Lock(ctx, "task", atespace, taskName)
 	if err != nil {
-		return nil, status.Errorf(codes.Aborted, "locking task %s/%s: %v", atespace, taskName, err)
+		return nil, lockError(err, "task", atespace, taskName)
 	}
 	defer unlock()
 
@@ -307,7 +308,7 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 		return nil, status.Errorf(codes.FailedPrecondition, "task %s/%s already exists and is immutable", atespace, taskName)
 	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return nil, status.Errorf(codes.Internal, "checking existing task: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "checking existing task")
 	}
 
 	// Tasks are immutable, so a task created before its Workspace would keep
@@ -319,7 +320,7 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 			return nil, status.Errorf(codes.FailedPrecondition, "workspace %q not found in atespace %q", wsName, atespace)
 		}
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "getting workspace %q: %v", wsName, err)
+			return nil, storeStatusError(codes.Internal, err, fmt.Sprintf("getting workspace %q", wsName))
 		}
 		switch workspace.GetStatus().GetPhase() {
 		case v1alpha1.WorkspacePhasePreparing:
@@ -348,7 +349,7 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 			return nil, status.Errorf(codes.FailedPrecondition, "gateway %q not found in atespace %q", gwName, atespace)
 		}
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "getting gateway %q: %v", gwName, err)
+			return nil, storeStatusError(codes.Internal, err, fmt.Sprintf("getting gateway %q", gwName))
 		}
 	}
 
@@ -437,7 +438,7 @@ func lockBound[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](ctx context.Co
 	}
 	held, unlock, err = s.locker.RLock(ctx, kind, atespace, name)
 	if err != nil {
-		return nil, nil, status.Errorf(codes.Aborted, "locking %s %s/%s: %v", kind, atespace, name, err)
+		return nil, nil, lockError(err, kind, atespace, name)
 	}
 	live, err := get(held, atespace, name)
 	if err == nil && live.GetMetadata().GetUid() == bound.GetMetadata().GetUid() {
@@ -445,7 +446,7 @@ func lockBound[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](ctx context.Co
 	}
 	unlock()
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, nil, status.Errorf(codes.Internal, "getting %s %q: %v", kind, name, err)
+		return nil, nil, storeStatusError(codes.Internal, err, fmt.Sprintf("getting %s %q", kind, name))
 	}
 	return nil, nil, status.Errorf(codes.FailedPrecondition, "%s %q in atespace %q was deleted while the task was created", kind, name, atespace)
 }
@@ -590,11 +591,23 @@ func withoutConflictDetail(err error) error {
 // msg: FailedPrecondition if another operation took the task, and Internal
 // otherwise.
 func storeError(err error, msg string) error {
-	code := codes.Internal
+	return storeStatusError(taskWriteCode(err), err, msg)
+}
+
+func taskWriteCode(err error) codes.Code {
 	if errors.Is(err, store.ErrTaskConflict) {
-		code = codes.FailedPrecondition
+		return codes.FailedPrecondition
 	}
-	return status.Errorf(code, "%s: %v", msg, withoutConflictDetail(err))
+	return codes.Internal
+}
+
+func storeStatusError(code codes.Code, err error, msg string) error {
+	return status.Errorf(code, "%s: %v", msg, store.Opaque(err, msg))
+}
+
+func lockError(err error, kind, atespace, name string) error {
+	msg := fmt.Sprintf("locking %s %s/%s", kind, atespace, name)
+	return status.Errorf(codes.Aborted, "%s: %v", msg, store.Opaque(err, msg))
 }
 
 // finishTimeout bounds the store call that ends a task operation.
@@ -612,10 +625,10 @@ func (s *Server) admitTask(ctx context.Context, method string, op store.TaskOper
 		if !errors.Is(err, store.ErrTaskConflict) {
 			err = errors.New("store error")
 		}
-		return nil, nil, storeError(err, "admitting task operation")
+		return nil, nil, status.Errorf(taskWriteCode(err), "admitting task operation: %v", withoutConflictDetail(err))
 	}
 	d := substrate.NewDispatcher(func(ctx context.Context) error {
-		return s.store.DispatchTaskOperation(ctx, op)
+		return store.Opaque(s.store.DispatchTaskOperation(ctx, op), "dispatch")
 	})
 	finish = func() {
 		log := slog.With("atespace", op.Atespace, "task", op.TaskName, "token", op.Token, "method", method)
@@ -641,7 +654,7 @@ func (s *Server) admitTask(ctx context.Context, method string, op store.TaskOper
 func (s *Server) lockStoredTask(ctx context.Context, method, atespace, name string) (held context.Context, task *v1alpha1.Task, unlock func(), err error) {
 	held, unlock, err = s.locker.Lock(ctx, "task", atespace, name)
 	if err != nil {
-		return nil, nil, nil, status.Errorf(codes.Aborted, "locking task %s/%s: %v", atespace, name, err)
+		return nil, nil, nil, lockError(err, "task", atespace, name)
 	}
 	task, err = s.getStoredTask(held, atespace, name)
 	if err != nil {
@@ -649,7 +662,7 @@ func (s *Server) lockStoredTask(ctx context.Context, method, atespace, name stri
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, nil, nil, status.Errorf(codes.NotFound, "task %q not found in atespace %q", name, atespace)
 		}
-		return nil, nil, nil, status.Errorf(codes.Internal, "getting task: %v", err)
+		return nil, nil, nil, storeStatusError(codes.Internal, err, "getting task")
 	}
 	held, finish, err := s.admitTask(held, method, store.TaskOperation{Atespace: atespace, TaskName: name, TaskUID: task.GetMetadata().GetUid()})
 	if err != nil {
@@ -715,7 +728,7 @@ func (s *Server) listTasks(ctx context.Context, atespace string, limit, offset i
 func (s *Server) findTaskByWorkspace(ctx context.Context, atespace, workspace string) (string, error) {
 	names, err := s.store.ListTaskNamesByWorkspace(ctx, atespace, workspace, 1)
 	if err != nil {
-		return "", status.Errorf(codes.Internal, "listing tasks: %v", err)
+		return "", storeStatusError(codes.Internal, err, "listing tasks")
 	}
 	if len(names) == 0 {
 		return "", nil
@@ -728,7 +741,7 @@ func (s *Server) findTaskByWorkspace(ctx context.Context, atespace, workspace st
 func (s *Server) findTaskByGateway(ctx context.Context, atespace, gateway string) (string, error) {
 	names, err := s.store.ListTaskNamesByGateway(ctx, atespace, gateway, 1)
 	if err != nil {
-		return "", status.Errorf(codes.Internal, "listing tasks: %v", err)
+		return "", storeStatusError(codes.Internal, err, "listing tasks")
 	}
 	if len(names) == 0 {
 		return "", nil
@@ -945,7 +958,7 @@ func (s *Server) fetchWorkspace(ctx context.Context, atespace string, task *v1al
 		return nil, nil
 	}
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "getting workspace %q: %v", name, err)
+		return nil, storeStatusError(codes.Internal, err, fmt.Sprintf("getting workspace %q", name))
 	}
 	return ws, nil
 }
@@ -962,7 +975,7 @@ func (s *Server) GetModel(ctx context.Context, req *v1alpha1.GetModelRequest) (*
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, status.Errorf(codes.NotFound, "model %q not found in atespace %q", req.Name, atespace)
 		}
-		return nil, status.Errorf(codes.Internal, "getting model: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "getting model")
 	}
 	return model, nil
 }
@@ -978,7 +991,7 @@ func (s *Server) ListModels(ctx context.Context, req *v1alpha1.ListModelsRequest
 	}
 	models, err := s.store.ListModels(ctx, atespace)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "listing models: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "listing models")
 	}
 	// The store returns every model; the page starts at offset.
 	models, next := pageOf(models[min(offset, int64(len(models))):], atespace, offset, size)
@@ -997,18 +1010,18 @@ func (s *Server) UpdateModel(ctx context.Context, req *v1alpha1.UpdateModelReque
 	modelName := req.Model.GetMetadata().GetName()
 	ctx, unlock, err := s.locker.Lock(ctx, "model", atespace, modelName)
 	if err != nil {
-		return nil, status.Errorf(codes.Aborted, "locking model %s/%s: %v", atespace, modelName, err)
+		return nil, lockError(err, "model", atespace, modelName)
 	}
 	defer unlock()
 
 	existing, err := s.store.GetModel(ctx, atespace, modelName)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, status.Errorf(codes.Internal, "getting model: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "getting model")
 	}
 	req.Model.Metadata = defaultMetadata(req.Model.Metadata, existing.GetMetadata())
 
 	if err := s.store.SaveModel(ctx, req.Model); err != nil {
-		return nil, status.Errorf(codes.Internal, "saving model: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "saving model")
 	}
 	return req.Model, nil
 }
@@ -1022,7 +1035,7 @@ func (s *Server) DeleteModel(ctx context.Context, req *v1alpha1.DeleteModelReque
 
 	ctx, unlock, err := s.locker.Lock(ctx, "model", atespace, modelName)
 	if err != nil {
-		return nil, status.Errorf(codes.Aborted, "locking model %s/%s: %v", atespace, modelName, err)
+		return nil, lockError(err, "model", atespace, modelName)
 	}
 	defer unlock()
 
@@ -1030,7 +1043,7 @@ func (s *Server) DeleteModel(ctx context.Context, req *v1alpha1.DeleteModelReque
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, status.Errorf(codes.NotFound, "model %q not found in atespace %q", modelName, atespace)
 		}
-		return nil, status.Errorf(codes.Internal, "deleting model: %v", err)
+		return nil, storeStatusError(codes.Internal, err, "deleting model")
 	}
 	return &emptypb.Empty{}, nil
 }
