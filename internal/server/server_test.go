@@ -576,7 +576,7 @@ func TestCreateTask_RequiresBoundWorkspace(t *testing.T) {
 		{name: "missing", binding: "data", wantCode: codes.FailedPrecondition, wantMsg: `workspace "data" not found in atespace "default"`},
 		{name: "other atespace", taskAtespace: "team-a", wsAtespace: "team-b", binding: "data", wantCode: codes.FailedPrecondition, wantMsg: `workspace "data" not found in atespace "team-a"`},
 		{name: "wrapped not found", binding: "data", getErr: fmt.Errorf("lookup: %w", store.ErrNotFound), wantCode: codes.FailedPrecondition},
-		{name: "store error", binding: "data", getErr: errors.New("store unavailable"), wantCode: codes.Internal, wantMsg: `getting workspace "data": store unavailable`},
+		{name: "store error", binding: "data", getErr: errors.New("store unavailable"), wantCode: codes.Internal, wantMsg: `getting workspace "data": store error`},
 		{name: "present", wsAtespace: "default", binding: "data", wantCode: codes.OK, wantWorkspace: true},
 		{name: "present in task atespace", taskAtespace: "team-a", wsAtespace: "team-a", binding: "data", wantCode: codes.OK, wantWorkspace: true},
 		{name: "no binding", wantCode: codes.OK},
@@ -804,7 +804,7 @@ func TestCreateTask_RequiresBoundGateway(t *testing.T) {
 		wantMsg      string
 	}{
 		{name: "missing", wantCode: codes.FailedPrecondition, wantMsg: `gateway "gw" not found in atespace "default"`},
-		{name: "store error", getErr: errors.New("store unavailable"), wantCode: codes.Internal, wantMsg: `getting gateway "gw": store unavailable`},
+		{name: "store error", getErr: errors.New("store unavailable"), wantCode: codes.Internal, wantMsg: `getting gateway "gw": store error`},
 		{name: "present", taskAtespace: "team-a", gwAtespace: "team-a", wantCode: codes.OK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1018,7 +1018,7 @@ func TestServer_ResumeAndSuspendWithStoreError(t *testing.T) {
 
 	storeErr := errors.New("store unavailable")
 	noWorkspace := server.NewServer(&failGetWorkspaceStore{Store: mem, err: storeErr}, newTestTaskManager(sub))
-	const wsMsg = `getting workspace "ws": store unavailable`
+	const wsMsg = `getting workspace "ws": store error`
 	if _, err := noWorkspace.ResumeTask(ctx, &v1alpha1.ResumeTaskRequest{Name: "task"}); status.Code(err) != codes.Internal || status.Convert(err).Message() != wsMsg {
 		t.Errorf("ResumeTask: got %v, want Internal %q", err, wsMsg)
 	}
@@ -1027,7 +1027,7 @@ func TestServer_ResumeAndSuspendWithStoreError(t *testing.T) {
 	}
 
 	noList := server.NewServer(&failListTasksStore{Store: mem, err: storeErr}, newTestTaskManager(sub))
-	const listMsg = "listing tasks: store unavailable"
+	const listMsg = "listing tasks: store error"
 	if _, err := noList.DeleteWorkspace(ctx, &v1alpha1.DeleteWorkspaceRequest{Name: "ws"}); status.Code(err) != codes.Internal || status.Convert(err).Message() != listMsg {
 		t.Errorf("DeleteWorkspace: got %v, want Internal %q", err, listMsg)
 	}
@@ -1744,9 +1744,9 @@ func TestCreateTask_CoordinatesWithDeleteWorkspaceAndGateway(t *testing.T) {
 		wantCode  codes.Code
 		wantMsg   string
 	}{
-		{name: "lock fails", lock: "workspace", meanwhile: func() error { return errors.New("lock unavailable") }, wantCode: codes.Aborted, wantMsg: "locking workspace default/ws: lock unavailable"},
+		{name: "lock fails", lock: "workspace", meanwhile: func() error { return errors.New("lock unavailable") }, wantCode: codes.Aborted, wantMsg: "locking workspace default/ws: store error"},
 		{name: "workspace deleted and created again", lock: "workspace", meanwhile: func() error { return saveWorkspace("2") }, wantCode: codes.FailedPrecondition, wantMsg: `workspace "ws" in atespace "default" was deleted while the task was created`},
-		{name: "store fails", lock: "gateway", meanwhile: storeFails, wantCode: codes.Internal, wantMsg: `getting gateway "gw": store unavailable`},
+		{name: "store fails", lock: "gateway", meanwhile: storeFails, wantCode: codes.Internal, wantMsg: `getting gateway "gw": store error`},
 		{name: "gateway deleted", lock: "gateway", meanwhile: func() error { return mem.DeleteGateway(ctx, "default", "gw") }, wantCode: codes.FailedPrecondition, wantMsg: `gateway "gw" in atespace "default" was deleted while the task was created`},
 	} {
 		locker.beforeRLock = func(kind string) error {

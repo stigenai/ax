@@ -43,6 +43,7 @@ go_test(
         "auth_test.go",
         "oidc_test.go",
         "operation_finish_test.go",
+        "store_error_test.go",
         "operation_test.go",
         "orphans_test.go",
         "server_test.go",
